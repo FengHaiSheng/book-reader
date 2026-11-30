@@ -504,15 +504,103 @@ export type NotesExportResult = {
 export type ReadingDay = { day: string; seconds: number }
 
 /**
- * 阅读统计。`days` 只含当年有记录的日子，年历按它染色。
- * today / last7 / total 由 SQL 直接算，渲染层不再遍历求和。
+ * 按书汇总的阅读时长。
+ *
+ * `key` 为 'legacy'（升级前未分书）或 'removed'（书已删除）时 `bookId` 为 null，
+ * 界面不可点击；其余情况 `key` 就是 bookId，可直接打开阅读器。
+ */
+export type ReadingBookTime = {
+  key: string
+  bookId: string | null
+  title: string
+  seconds: number
+}
+
+/**
+ * 阅读统计。`days` 与 `books` 只含所选年份，年历与按书分布按它们渲染；
+ * 其余指标是全时间口径，切年份不跳变。
  */
 export type ReadingStats = {
   year: number
+  years: number[]
   days: ReadingDay[]
   today: number
   last7: number
+  /** 今天往前 7–13 天，用于周对比 */
+  prev7: number
   total: number
+  /** 全时间有记录（秒数 > 0）的天数 */
+  activeDays: number
+  /** 全时间单日最大值；并列取较近的一天 */
+  bestDay: ReadingDay | null
+  streak: { current: number; longest: number }
+  books: ReadingBookTime[]
+}
+
+export type ReadingPlanStatus =
+  | 'on-track'
+  | 'ahead'
+  | 'behind'
+  | 'overdue'
+  | 'done'
+  | 'unknown'
+
+/** 今日目标落点：文本书给章节与章内进度，漫画 / PDF 给页码 */
+export type ReadingTargetPosition =
+  | { kind: 'chapter'; chapterIndex: number; chapterFraction: number }
+  | { kind: 'page'; page: number; total: number }
+
+/**
+ * 一本书的计划视图。所有派生指标都由当前进度、目标日期与最近快照现算，
+ * 不落库，避免存下一堆会过期的数字。
+ */
+export type ReadingPlanView = {
+  bookId: string
+  title: string
+  kind: BookKind
+  percent: number
+  targetDate: string
+  todayTargetPercent: number
+  todayRemainingPercent: number
+  /** 无时长数据时为 null；按当前速度外推的整本时长 */
+  secondsPerFullBook: number | null
+  todayRemainingSeconds: number | null
+  remainingSeconds: number | null
+  /** 最近 30 天日均进度；无法估算为 null */
+  pacePerDay: number | null
+  /** 近 7 天进度百分比，0–1；无更早快照为 null */
+  weekPercent: number | null
+  /** 预计完成日；无法估算为 null */
+  predictedDate: string | null
+  status: ReadingPlanStatus
+  /** 落后 / 超前 / 超期天数；其余状态为 0 */
+  dayDelta: number
+  position: ReadingTargetPosition
+}
+
+export type ReadingPlanCandidate = {
+  bookId: string
+  title: string
+  kind: BookKind
+  percent: number
+}
+
+export type ReadingPlanList = {
+  plans: ReadingPlanView[]
+  candidates: ReadingPlanCandidate[]
+}
+
+/** 上次真正阅读的位置。「回到阅读位置」与远端跳转提示都以它为准。 */
+export type ReadingAnchor = {
+  chapterId: number | null
+  cfi: string
+  percent: number
+}
+
+export type ReadingAnchorState = {
+  anchor: ReadingAnchor | null
+  /** 今天是否已选择「当天忽略」远端跳转提示 */
+  ignoredToday: boolean
 }
 
 export type AiSettings = { providerId: ProviderId; model: string }
@@ -618,18 +706,13 @@ export type AiStatus = {
 export type AiDegradeEvent = { requestId: string; delta: string }
 
 export type AiProgressEvent = {
-  /**
-   * 'index' 是建索引，'digest' 是全书要点逐章 map，'track' 是学习脉络。
-   * 脉络事件不另开通道：bookId 为空，label 以 `track:build` 或 `track:gap` 开头。
-   */
-  kind: 'index' | 'digest' | 'track'
+  /** 'index' 是建索引，'digest' 是全书要点逐章 map */
+  kind: 'index' | 'digest'
   bookId: string
   done: number
   total: number
   label: string
   running: boolean
-  /** 仅 kind 为 track 时有值，与花钱队列的 key 相同 */
-  task?: 'track:build' | 'track:gap'
 }
 
 export type ChapterSummaryPayload = {
@@ -728,11 +811,3 @@ export type CleanupResult = {
   freedBytes: number
   removedLogs: number
 }
-
-export type {
-  NodeSignals,
-  TrackGapPayload,
-  TrackGapType,
-  TrackNodeInput,
-  TrackSignalsSnapshot
-} from './track'

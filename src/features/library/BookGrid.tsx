@@ -5,6 +5,7 @@ import {
   BOOK_CARD_RING_R,
   bookCardProgress,
   bookCardRingOffset,
+  confirmMarkUnread,
   confirmRemove,
   ctaLabel
 } from './shelf'
@@ -23,7 +24,7 @@ export function BookGrid({
   onRemove,
   onTag,
   onTogglePin,
-  showDrop = true
+  onMarkUnread
 }: {
   books: BookSummary[]
   onOpen: (id: string) => void
@@ -32,8 +33,8 @@ export function BookGrid({
   onTag: (book: BookSummary) => void
   /** 置顶上限的校验在主进程，界面只负责发起与展示失败原因 */
   onTogglePin: (book: BookSummary) => void
-  /** 按脉络分节时每节都渲染网格，只在平铺书架保留一个拖放终点 */
-  showDrop?: boolean
+  /** 取消在读：状态回未开始并清空进度，二次确认在两套视图里共用 */
+  onMarkUnread: (book: BookSummary) => void
 }) {
   return (
     <ul className="book-grid">
@@ -98,6 +99,19 @@ export function BookGrid({
                     >
                       {book.pinnedAt !== null ? '取消置顶' : '置顶'}
                     </button>
+                    {book.status === 'reading' && (
+                      <button
+                        type="button"
+                        className="book-card__mark-unread"
+                        onClick={(event) => {
+                          // 取消后退回「未开始」会换一组筛选结果，先失焦免得悬停层跟着旧卡片亮着
+                          event.currentTarget.blur()
+                          if (confirmMarkUnread(book)) onMarkUnread(book)
+                        }}
+                      >
+                        取消在读
+                      </button>
+                    )}
                     <button type="button" className="book-card__tag-add" onClick={() => onTag(book)}>
                       ＋标签
                     </button>
@@ -128,7 +142,7 @@ export function BookGrid({
           </li>
         )
       })}
-      {showDrop && <li className="book-grid__cell book-grid__drop" aria-label="拖电子书到这里" />}
+      <li className="book-grid__cell book-grid__drop" aria-label="拖电子书到这里" />
     </ul>
   )
 }

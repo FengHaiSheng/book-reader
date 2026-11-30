@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import type { ImportOutcome, ImportProgressEvent } from '@shared/types'
 import { readableError } from '@shared/errors'
-import { noticeAfterImport } from './shelf'
+import { summarizeImport } from './shelf'
 
 /**
  * 选择文件与拖放共用的一条导入路径。
@@ -21,8 +21,7 @@ export function useImport(onDone: () => Promise<void> | void) {
       const unsubscribe = window.api.library.onImportProgress(setProgress)
       try {
         const outcomes = await task()
-        // 先归位再刷新：本地预归位写库后，书架的脉络分节要立刻看到新挂载
-        setNotice(await noticeAfterImport(outcomes ?? [], window.api.track))
+        setNotice(summarizeImport(outcomes ?? []))
         await onDone()
         // 返回结果给调用方：导入后要自动弹出「给新书打标签」，得知道哪些书是新入库的
         return outcomes

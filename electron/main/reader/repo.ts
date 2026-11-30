@@ -51,6 +51,9 @@ export function readProgress(db: Database.Database, bookId: string): ReaderProgr
  *
  * 同时把 books.status 从 unread 推成 reading；读到 99% 以上记 finished。
  * 已经是 finished 的书不再回退状态——重读一遍不该让它从书架的「读完了」里消失。
+ *
+ * 注意这里**不写阅读计划的每日快照**：位置会被目录跳转与随便翻页改掉，
+ * 而计划要的是「真正读过的进度」。快照由 planTouch 在连续读满一段时间后写入。
  */
 export function saveProgress(db: Database.Database, input: ProgressInput, now: number): void {
   db.prepare(

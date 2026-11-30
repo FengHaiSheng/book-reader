@@ -22,8 +22,8 @@ import {
 } from './shell/sidebarWidth'
 import { LibraryPage } from './pages/LibraryPage'
 import { NotesPage } from './pages/NotesPage'
+import { ReportPage } from './pages/ReportPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { TrackPage } from './features/track/TrackPage'
 import { ReaderPage } from './features/reader/ReaderPage'
 import { LibraryBodySearchOverlay } from './features/library/LibraryBodySearchOverlay'
 import { useBodySearch } from './features/library/useBodySearch'
@@ -307,9 +307,7 @@ export default function App() {
                     }}
                   />
                 )}
-                {page === 'track' && (
-                  <TrackPage onOpenBook={openBook} onOpenSettings={() => setPage('settings')} />
-                )}
+                {page === 'report' && <ReportPage onOpenBook={openBook} />}
                 {page === 'notes' && <NotesPage onOpenAt={openAt} />}
                 {page === 'settings' && <SettingsPage />}
               </>

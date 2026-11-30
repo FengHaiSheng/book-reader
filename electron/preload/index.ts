@@ -44,6 +44,9 @@ import type {
   ProgressInput,
   ProviderId,
   ReaderBook,
+  ReadingAnchorState,
+  ReadingPlanList,
+  ReadingPlanView,
   ReadingPrefs,
   ReadingStats,
   SearchHit,
@@ -55,10 +58,6 @@ import type {
   TtsSynthesizeRequest,
   TtsSynthesizeResult
 } from '@shared/types'
-import type { TrackMatchResult } from '@shared/track-match'
-import type { StoredGap, TrackNodeView, TrackRow } from '../main/track/repo'
-import type { TrackSignalsResult } from '../main/track/signals'
-import type { TrackBuildResult, TrackGapResult } from '../main/track/tasks'
 
 /** 把导入类调用回传的结果信封还原成「返回值或干净的中文 Error」。 */
 function unwrap<T>(result: IpcResult<T>): T {
@@ -111,6 +110,9 @@ const api = {
     /** 超过置顶上限时抛出的 Error.message 就是可直接展示的中文 */
     setPinned: async (bookId: string, pinned: boolean): Promise<void> =>
       unwrap(await ipcRenderer.invoke(CH.librarySetPinned, bookId, pinned)),
+    /** 取消在读：状态回到未开始，阅读进度一起清空 */
+    markUnread: (bookId: string): Promise<void> =>
+      ipcRenderer.invoke(CH.libraryMarkUnread, bookId),
     tagsList: (): Promise<Tag[]> => ipcRenderer.invoke(CH.libraryTagsList),
     tagCreate: (name: string): Promise<Tag> => ipcRenderer.invoke(CH.libraryTagCreate, name),
     tagRename: (id: number, name: string): Promise<Tag> =>
@@ -139,10 +141,33 @@ const api = {
     remove: (id: number): Promise<void> => ipcRenderer.invoke(CH.bookmarksRemove, id)
   },
   reading: {
-    stats: (): Promise<ReadingStats> => ipcRenderer.invoke(CH.readingStats),
-    /** 只送增量秒数；日期串由主进程生成 */
-    addSeconds: (seconds: number): Promise<void> =>
-      ipcRenderer.invoke(CH.readingAddSeconds, seconds)
+    /** year 只影响年历与按书分布；不传就是当前年份 */
+    stats: (year?: number): Promise<ReadingStats> =>
+      ipcRenderer.invoke(CH.readingStats, year),
+    /** 只送增量秒数与书籍 id；日期串由主进程生成 */
+    addSeconds: (bookId: string, seconds: number): Promise<void> =>
+      ipcRenderer.invoke(CH.readingAddSeconds, bookId, seconds),
+    planList: (): Promise<ReadingPlanList> => ipcRenderer.invoke(CH.readingPlanList),
+    planStatus: (bookId: string): Promise<ReadingPlanView | null> =>
+      ipcRenderer.invoke(CH.readingPlanStatus, bookId),
+    /** 校验失败时抛出可直接展示的中文 Error */
+    planSet: async (bookId: string, targetDate: string): Promise<ReadingPlanView> =>
+      unwrap(await ipcRenderer.invoke(CH.readingPlanSet, bookId, targetDate)),
+    planRemove: (bookId: string): Promise<void> =>
+      ipcRenderer.invoke(CH.readingPlanRemove, bookId),
+    /** 上次真正阅读的位置，以及今天是否已忽略远端跳转提示 */
+    anchorGet: (bookId: string): Promise<ReadingAnchorState> =>
+      ipcRenderer.invoke(CH.readingAnchorGet, bookId),
+    /** 读满一段后结算位置、锚点与计划快照 */
+    settle: (
+      bookId: string,
+      chapterId: number | null,
+      cfi: string,
+      percent: number
+    ): Promise<void> =>
+      ipcRenderer.invoke(CH.readingSettle, bookId, chapterId, cfi, percent),
+    jumpIgnore: (bookId: string): Promise<void> =>
+      ipcRenderer.invoke(CH.readingJumpIgnore, bookId)
   },
   /**
    * 自建朗读服务。HTTP 请求与磁盘缓存都在主进程：
@@ -247,31 +272,6 @@ const api = {
     /** 打开面板时回填已有结果。只读缓存，不调模型、不花钱 */
     cachedResults: (bookId: string, chapterId: number | null): Promise<CachedTaskResults> =>
       ipcRenderer.invoke(CH.aiCachedResults, bookId, chapterId)
-  },
-  /**
-   * 生成和问缺与阅读器 AI 共用一条花钱队列。
-   * 阶段进度不在这里订阅，走 ai.onProgress：kind 为 track，label 以 track:build / track:gap 开头。
-   * build 的 uncategorizedBookIds、gap 的 cached 由主进程原样带回，界面不要自己重算未归类。
-   */
-  track: {
-    getActive: (): Promise<TrackRow | null> => ipcRenderer.invoke(CH.trackGetActive),
-    listNodes: (): Promise<TrackNodeView[]> => ipcRenderer.invoke(CH.trackListNodes),
-    setBookLinks: (nodeId: string, bookIds: string[]): Promise<void> =>
-      ipcRenderer.invoke(CH.trackSetBookLinks, nodeId, bookIds),
-    renameNode: (nodeId: string, title: string, summary: string): Promise<void> =>
-      ipcRenderer.invoke(CH.trackRenameNode, nodeId, title, summary),
-    computeSignals: (): Promise<TrackSignalsResult | null> =>
-      ipcRenderer.invoke(CH.trackComputeSignals),
-    getLatestGap: (): Promise<StoredGap | null> => ipcRenderer.invoke(CH.trackGetLatestGap),
-    build: (input: { goalText: string; rebuild?: boolean }): Promise<TrackBuildResult> =>
-      ipcRenderer.invoke(CH.trackBuild, input),
-    gap: (input?: { question?: string; forceRefresh?: boolean }): Promise<TrackGapResult> =>
-      ipcRenderer.invoke(CH.trackGap, input ?? {}),
-    cancel: (task: 'build' | 'gap'): Promise<void> => ipcRenderer.invoke(CH.trackCancel, task),
-    matchBooks: (opts?: { bookIds?: string[] }): Promise<TrackMatchResult> =>
-      ipcRenderer.invoke(CH.trackMatchBooks, opts ?? {}),
-    confirmMatch: (bookId: string, nodeIds: string[]): Promise<void> =>
-      ipcRenderer.invoke(CH.trackConfirmMatch, bookId, nodeIds)
   },
   shell: {
     openExternal: (url: string): Promise<void> =>

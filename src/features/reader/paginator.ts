@@ -75,6 +75,11 @@ export class ChapterPaginator {
     return this.pagination.step
   }
 
+  /** 本章在 spine 中的下标。换章时用它确认分页器已经切到新文档 */
+  get spine(): number {
+    return this.spineIndex
+  }
+
   private apply(): void {
     const body = this.doc.body
     if (!body) return
@@ -228,6 +233,36 @@ export class ChapterPaginator {
     }
     this.settleAt(this.contentLeftOf(this.anchorRect(range)))
     return true
+  }
+
+  /**
+   * 目标 CFI 在本章的第几页（0 起），**不移动当前页**。
+   *
+   * 跳转前要判断「离当前位置是否超过两页」，不能先跳过去再算 ——
+   * 那会在用户还没确认时就把视线拽走。
+   */
+  pageOfCfi(cfi: string): number | null {
+    const parts = localParts(cfi)
+    if (!parts) return null
+    let range: Range
+    try {
+      range = toRange(this.doc, parts)
+    } catch {
+      return null
+    }
+    return this.pageOfRect(range)
+  }
+
+  /** 目标原文在本章的第几页（0 起），不移动当前页；找不到返回 null */
+  pageOfExcerpt(excerpt: string): number | null {
+    const range = rangeFromExcerpt(this.doc, excerpt)
+    if (!range) return null
+    return this.pageOfRect(range)
+  }
+
+  private pageOfRect(range: Range): number {
+    const offset = this.contentLeftOf(this.anchorRect(range))
+    return Math.min(this.pages - 1, Math.max(0, Math.floor(offset / this.step)))
   }
 
   /** 跳到某个元素（书内锚点链接用）；找不到返回 false */

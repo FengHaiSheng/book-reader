@@ -1,13 +1,14 @@
 import type { BookSummary } from '@shared/types'
 import { BookCover } from './BookCover'
-import { confirmRemove, progressLabel } from './shelf'
+import { confirmMarkUnread, confirmRemove, progressLabel } from './shelf'
 
 export function BookList({
   books,
   onOpen,
   onRemove,
   onTag,
-  onTogglePin
+  onTogglePin,
+  onMarkUnread
 }: {
   books: BookSummary[]
   onOpen: (id: string) => void
@@ -16,6 +17,8 @@ export function BookList({
   onTag: (book: BookSummary) => void
   /** 置顶上限的校验在主进程，界面只负责发起与展示失败原因 */
   onTogglePin: (book: BookSummary) => void
+  /** 取消在读：状态回未开始并清空进度，二次确认在两套视图里共用 */
+  onMarkUnread: (book: BookSummary) => void
 }) {
   return (
     <ul className="book-list">
@@ -57,6 +60,17 @@ export function BookList({
           >
             {book.pinnedAt !== null ? '取消置顶' : '置顶'}
           </button>
+          {book.status === 'reading' && (
+            <button
+              type="button"
+              className="book-list__mark-unread"
+              onClick={() => {
+                if (confirmMarkUnread(book)) onMarkUnread(book)
+              }}
+            >
+              取消在读
+            </button>
+          )}
           <button type="button" className="book-list__tag-add" onClick={() => onTag(book)}>
             ＋标签
           </button>

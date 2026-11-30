@@ -12,13 +12,13 @@ import {
 } from './sidebarWidth'
 import { useReadingChrome } from './ReadingChromeContext'
 
-export type PageId = 'library' | 'track' | 'notes' | 'settings'
+export type PageId = 'library' | 'report' | 'notes' | 'settings'
 
-type NavIconName = 'library' | 'track' | 'notes' | 'settings' | 'toc' | 'expand' | 'collapse'
+type NavIconName = 'library' | 'report' | 'notes' | 'settings' | 'toc' | 'expand' | 'collapse'
 
 const NAV: { id: PageId; label: string; icon: NavIconName }[] = [
   { id: 'library', label: '书架', icon: 'library' },
-  { id: 'track', label: '脉络', icon: 'track' },
+  { id: 'report', label: '报告', icon: 'report' },
   { id: 'notes', label: '笔记', icon: 'notes' },
   { id: 'settings', label: '设置', icon: 'settings' }
 ]
@@ -52,22 +52,19 @@ function NavIcon({ name }: { name: NavIconName }) {
       </svg>
     )
   }
-  if (name === 'track') {
-    return (
-      <svg {...common}>
-        <path d="M4 2.5v11" />
-        <path d="M4 5.5h4.25" />
-        <path d="M8.25 5.5v3" />
-        <path d="M4 9.25h7" />
-        <path d="M11 9.25v2.75" />
-      </svg>
-    )
-  }
   if (name === 'notes') {
     return (
       <svg {...common}>
         <path d="M3.5 2.5h9v11h-9z" />
         <path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3" />
+      </svg>
+    )
+  }
+  if (name === 'report') {
+    return (
+      <svg {...common}>
+        <path d="M3 13h10" />
+        <path d="M4.5 13V9.5M7.5 13V5.5M10.5 13V7.5" />
       </svg>
     )
   }

@@ -8,20 +8,19 @@ import { EmptyShelf } from '../features/library/EmptyShelf'
 import { LibraryTitlebarTools } from '../features/library/LibraryTitlebarTools'
 import { LibraryToolbar } from '../features/library/LibraryToolbar'
 import { TagPicker } from '../features/library/TagPicker'
-import { TrackShelf } from '../features/library/TrackShelf'
 import { Modal } from '../shell/Modal'
 import {
   filterBooks,
   importedBookIds,
-  parseGroupBy,
   parseView,
   progressText,
+  SHELF_PAGE_SIZE,
+  shelfPageCount,
+  sliceShelfPage,
   sortBooks,
   statusLabel,
-  type LibraryGroupBy,
   type LibraryView
 } from '../features/library/shelf'
-import { groupBooksByTrack, type TrackShelfNode } from '../features/library/track-groups'
 import { useImport } from '../features/library/useImport'
 
 export function LibraryPage({
@@ -51,9 +50,6 @@ export function LibraryPage({
 }) {
   const [books, setBooks] = useState<BookSummary[] | null>(null)
   const [view, setView] = useState<LibraryView>('grid')
-  const [groupBy, setGroupBy] = useState<LibraryGroupBy>('list')
-  /** null 表示没有 active 脉络；空数组是「有脉络但还没节点」 */
-  const [trackNodes, setTrackNodes] = useState<TrackShelfNode[] | null>(null)
   const [sort, setSort] = useState<LibrarySort>('recent')
   const [dropping, setDropping] = useState(false)
   /**
@@ -63,6 +59,11 @@ export function LibraryPage({
   const [taggingIds, setTaggingIds] = useState<string[] | null>(null)
   /** 批量打标签时当前进行到第几本；单本指派恒为 0 */
   const [taggingIndex, setTaggingIndex] = useState(0)
+  /** 网格当前页，0-based。列表模式不分页，切回网格时沿用这一页 */
+  const [page, setPage] = useState(0)
+  /** 一页放几本：由书架实际版式量出来，首屏量到之前先用兜底值 */
+  const [gridPageSize, setGridPageSize] = useState(SHELF_PAGE_SIZE)
+  const shelfRef = useRef<HTMLDivElement | null>(null)
   const dragDepth = useRef(0)
 
   // 拉全量、本地筛标签：导入后要按 id 找回新书并弹出打标签框，
@@ -71,31 +72,11 @@ export function LibraryPage({
     setBooks(await window.api.library.list())
   }, [])
 
-  /** 脉络挂载会随导入、打标签之外的改动变化，分节视图要靠它重取 */
-  const refreshTrack = useCallback(async () => {
-    const active = await window.api.track.getActive()
-    if (!active) {
-      setTrackNodes(null)
-      return
-    }
-    const list = await window.api.track.listNodes()
-    setTrackNodes(
-      list.map((node) => ({
-        id: node.id,
-        parentId: node.parentId,
-        title: node.title,
-        depth: node.depth,
-        sortOrder: node.sortOrder,
-        bookIds: node.books.map((book) => book.bookId)
-      }))
-    )
-  }, [])
-
-  /** 手段之后要刷新三处：列表（这里）、脉络分节、侧栏标签计数与书库汇总（在 App 里） */
+  /** 书库变化后要刷新两处：列表（这里）、侧栏标签计数与书库汇总（在 App 里） */
   const refreshAll = useCallback(async () => {
-    await Promise.all([refresh(), refreshTrack()])
+    await refresh()
     await onLibraryChanged()
-  }, [refresh, refreshTrack, onLibraryChanged])
+  }, [refresh, onLibraryChanged])
 
   const { progress, busy, notice, setNotice, run } = useImport(refreshAll)
 
@@ -104,13 +85,8 @@ export function LibraryPage({
   }, [refresh, tagRevision])
 
   useEffect(() => {
-    void refreshTrack()
-  }, [refreshTrack])
-
-  useEffect(() => {
     void window.api.settings.getAll().then((all) => {
       setView(parseView(all['library.view']))
-      setGroupBy(parseGroupBy(all['library.groupBy']))
     })
   }, [])
 
@@ -119,6 +95,52 @@ export function LibraryPage({
     setTaggingIds(null)
     setTaggingIndex(0)
   }, [tagFilter, statusFilter])
+
+  // 筛选、搜索、排序或视图一变，结果集就是新的：停在第 5 页看它没有意义
+  useEffect(() => {
+    setPage(0)
+  }, [query, sort, tagFilter, statusFilter, view])
+
+  // 翻页后书架区要回到顶部，否则第二页是从上一页留下的滚动位置开始
+  useEffect(() => {
+    shelfRef.current?.scrollTo({ top: 0 })
+  }, [page])
+
+  /*
+   * 每页本数按当前版式算：列数取 CSS 实际排出的轨道数，行数按书架可视高度折算。
+   * 侧栏拖宽、窗口缩放、换视图都会改变可用面积，所以监听书架尺寸，而不是挂载时算一次。
+   *
+   * 分页条只在页数 > 1 时出现，会占掉底部一条高度，但它让每页更少、页数更多，
+   * 不会反过来把分页条再收起来，因此量两次就收敛，不会反复抖。
+   */
+  useEffect(() => {
+    const shelf = shelfRef.current
+    if (!shelf) return
+
+    function measure(): void {
+      if (!shelf) return
+      const grid = shelf.querySelector<HTMLElement>('.book-grid')
+      if (!grid) return
+      const gridStyle = getComputedStyle(grid)
+      const columns = gridStyle.gridTemplateColumns.split(' ').filter(Boolean).length
+      const rowGap = Number.parseFloat(gridStyle.rowGap) || 0
+      const cellHeight = grid.querySelector<HTMLElement>('.book-grid__cell')?.offsetHeight ?? 0
+      const shelfStyle = getComputedStyle(shelf)
+      const innerHeight =
+        shelf.clientHeight -
+        (Number.parseFloat(shelfStyle.paddingTop) || 0) -
+        (Number.parseFloat(shelfStyle.paddingBottom) || 0)
+      const rows = cellHeight > 0 ? Math.floor((innerHeight + rowGap) / (cellHeight + rowGap)) : 1
+      // 末尾那个拖放占位格也占一席：不预留的话，整页排满时它会被挤到下一行，
+      // 每个满页都多出一行并顶出滚动条。
+      setGridPageSize(Math.max(1, columns * rows - 1))
+    }
+
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(shelf)
+    return () => observer.disconnect()
+  }, [view, books, query, tagFilter, statusFilter])
 
   /*
    * 必须挡住窗口级的 dragover / drop 默认行为：不挡的话，文件掉进窗口时
@@ -137,11 +159,6 @@ export function LibraryPage({
   function pickView(next: LibraryView): void {
     setView(next)
     void window.api.settings.set('library.view', next)
-  }
-
-  function pickGroupBy(next: LibraryGroupBy): void {
-    setGroupBy(next)
-    void window.api.settings.set('library.groupBy', next)
   }
 
   /** 导入完成后把新书逐本交给打标签模态框；全是重复导入时什么都不弹 */
@@ -183,6 +200,17 @@ export function LibraryPage({
     }
   }
 
+  /** 取消在读：主进程把状态改回未开始并清掉进度；侧栏计数与列表一起刷新 */
+  async function markUnread(book: BookSummary): Promise<void> {
+    setNotice(null)
+    try {
+      await window.api.library.markUnread(book.id)
+      await refreshAll()
+    } catch (error) {
+      setNotice(readableError(error, '没有取消掉在读标记'))
+    }
+  }
+
   function onPick(): void {
     void run(() => window.api.library.pickAndImport()).then(openTaggingForImport)
   }
@@ -217,6 +245,10 @@ export function LibraryPage({
       ? books
       : books.filter((book) => book.tags.some((tag) => tag.id === tagFilter))
   const visible = sortBooks(filterBooks(tagged, { status: statusFilter, query }), sort)
+  const gridPages = shelfPageCount(visible.length, gridPageSize)
+  // 删书或缩窗口会让总页数变少：越界时夹到最后一页，而不是再写一次 state 多渲染一轮
+  const gridPage = Math.min(page, gridPages - 1)
+  const gridBooks = sliceShelfPage(visible, gridPage, gridPageSize)
   const title =
     statusFilter !== null
       ? statusLabel(statusFilter)
@@ -225,16 +257,6 @@ export function LibraryPage({
         : '全部书籍'
   const pristine =
     books.length === 0 && statusFilter === null && tagFilter === null && trimmed === ''
-  // 没有 active 脉络时分组只能是平铺：控件不显示，也不让设置里的旧值把书架卡成空节
-  const hasTrack = trackNodes !== null
-  const activeGroupBy: LibraryGroupBy = hasTrack ? groupBy : 'list'
-  const sections =
-    trackNodes !== null && activeGroupBy === 'track'
-      ? groupBooksByTrack(
-          visible.map((book) => book.id),
-          trackNodes
-        )
-      : null
   // 每轮刷新都从列表里现取，指派完 chip 与复选框一起变。逐本打标签时只取当前这一本。
   const taggingQueue = (taggingIds ?? [])
     .map((id) => books.find((book) => book.id === id))
@@ -274,9 +296,6 @@ export function LibraryPage({
         onSort={setSort}
         view={view}
         onView={pickView}
-        groupBy={activeGroupBy}
-        onGroupBy={pickGroupBy}
-        showTrackGroup={hasTrack}
       />
 
       <div className="library__status" role="status">
@@ -304,43 +323,43 @@ export function LibraryPage({
             tags={tags}
             onChanged={refreshAll}
           />
-          {taggingTotal > 1 && (
-            <div className="tag-picker__actions">
-              <button type="button" className="btn btn--quiet" onClick={closeTagging}>
-                全部跳过
+          {/* 单本指派的改动是即时落库的，底部留一个明确的「完成」；逐本打标签时换成跳过/下一本 */}
+          <div
+            className={`tag-picker__actions${taggingTotal > 1 ? '' : ' tag-picker__actions--single'}`}
+          >
+            {taggingTotal > 1 ? (
+              <>
+                <button type="button" className="btn btn--quiet" onClick={closeTagging}>
+                  全部跳过
+                </button>
+                <button type="button" className="btn btn--primary" onClick={nextTaggingBook}>
+                  {taggingIndex + 1 >= taggingTotal ? '完成' : '下一本'}
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn btn--primary" onClick={closeTagging}>
+                完成
               </button>
-              <button type="button" className="btn btn--primary" onClick={nextTaggingBook}>
-                {taggingIndex + 1 >= taggingTotal ? '完成' : '下一本'}
-              </button>
-            </div>
-          )}
+            )}
+          </div>
         </Modal>
       )}
 
-      <div className="library__shelf">
+      <div className="library__shelf" ref={shelfRef}>
         {pristine ? (
           <EmptyShelf onPick={onPick} onPickFolder={onPickFolder} />
         ) : visible.length === 0 ? (
           <p className="library__empty">
             {trimmed !== '' ? `没有匹配「${trimmed}」的书。` : '这里还没有书。'}
           </p>
-        ) : sections ? (
-          <TrackShelf
-            sections={sections}
-            books={visible}
-            view={view}
-            onOpen={onOpen}
-            onRemove={(id) => void window.api.library.remove(id).then(refreshAll)}
-            onTag={(book) => openTaggingForBook(book.id)}
-            onTogglePin={(book) => void togglePin(book)}
-          />
         ) : view === 'grid' ? (
           <BookGrid
-            books={visible}
+            books={gridBooks}
             onOpen={onOpen}
             onRemove={(id) => void window.api.library.remove(id).then(refreshAll)}
             onTag={(book) => openTaggingForBook(book.id)}
             onTogglePin={(book) => void togglePin(book)}
+            onMarkUnread={(book) => void markUnread(book)}
           />
         ) : (
           <BookList
@@ -349,9 +368,34 @@ export function LibraryPage({
             onRemove={(id) => void window.api.library.remove(id).then(refreshAll)}
             onTag={(book) => openTaggingForBook(book.id)}
             onTogglePin={(book) => void togglePin(book)}
+            onMarkUnread={(book) => void markUnread(book)}
           />
         )}
       </div>
+
+      {view === 'grid' && gridPages > 1 && (
+        <nav className="shelf-pager" aria-label="书架分页">
+          <button
+            type="button"
+            className="act"
+            disabled={gridPage <= 0}
+            onClick={() => setPage(gridPage - 1)}
+          >
+            上一页
+          </button>
+          <span className="shelf-pager__count">
+            第 {gridPage + 1} / {gridPages} 页
+          </span>
+          <button
+            type="button"
+            className="act"
+            disabled={gridPage + 1 >= gridPages}
+            onClick={() => setPage(gridPage + 1)}
+          >
+            下一页
+          </button>
+        </nav>
+      )}
 
       {dropping && <div className="library__dropmask">松手即导入</div>}
     </div>

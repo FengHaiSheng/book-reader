@@ -55,6 +55,52 @@ test('书库状态筛选、搜索与排序', async () => {
   await app.close()
 })
 
+test('取消在读：状态回到未开始，进度一起清空', async () => {
+  const userDataDir = mkdtempSync(join(tmpdir(), 'book-read-shelf-mark-unread-'))
+  const novel = join(userDataDir, 'novel.epub')
+  await writeEpub(novel, novelFiles())
+
+  const app = await launchAppWithUserData(userDataDir)
+  const win = await app.firstWindow()
+
+  const imported = await win.evaluate(
+    (file: string) => (window as any).api.library.importPath(file),
+    novel
+  )
+  await win.evaluate(
+    (id: string) =>
+      (window as any).api.reader.saveProgress({
+        bookId: id,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        chapterId: 1,
+        percent: 0.4
+      }),
+    imported.bookId as string
+  )
+  await win.reload()
+
+  // 有进度：侧栏计为在读，封面挂进度环
+  await expect(
+    win.locator('.side-item', { hasText: '在读' }).locator('.side-item__count')
+  ).toHaveText('1')
+  await expect(win.locator('.book-card__ring')).toHaveCount(1)
+
+  win.on('dialog', (dialog) => void dialog.accept())
+  const card = win.locator('.book-grid__cell').first()
+  await card.hover()
+  await card.getByRole('button', { name: '取消在读' }).click()
+
+  // 状态与进度一起回退：进度环消失，计数从未开始
+  await expect(win.locator('.book-card__ring')).toHaveCount(0)
+  await expect(
+    win.locator('.side-item', { hasText: '未开始' }).locator('.side-item__count')
+  ).toHaveText('1')
+  const books = await win.evaluate(() => (window as any).api.library.list())
+  expect(books[0]).toMatchObject({ status: 'unread', percent: 0 })
+
+  await app.close()
+})
+
 test('空书库显示引导与两个导入入口', async () => {
   const app = await launchAppWithUserData(mkdtempSync(join(tmpdir(), 'book-read-shelf-empty-')))
   const win = await app.firstWindow()

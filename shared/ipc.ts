@@ -19,6 +19,8 @@ export const CH = {
   libraryRemove: 'library:remove',
   /** 书架置顶 / 取消置顶。超过上限时回传可读中文错误，由界面提示 */
   librarySetPinned: 'library:setPinned',
+  /** 取消在读：状态回到未开始，并清掉这本书的阅读进度 */
+  libraryMarkUnread: 'library:markUnread',
   readerOpen: 'reader:open',
   readerSaveProgress: 'reader:saveProgress',
   bookmarksList: 'bookmarks:list',
@@ -26,6 +28,13 @@ export const CH = {
   bookmarksRemove: 'bookmarks:remove',
   readingStats: 'reading:stats',
   readingAddSeconds: 'reading:addSeconds',
+  readingPlanList: 'reading:planList',
+  readingPlanSet: 'reading:planSet',
+  readingPlanRemove: 'reading:planRemove',
+  readingPlanStatus: 'reading:planStatus',
+  readingAnchorGet: 'reading:anchorGet',
+  readingSettle: 'reading:settle',
+  readingJumpIgnore: 'reading:jumpIgnore',
   notesListChapter: 'notes:listChapter',
   notesListAll: 'notes:listAll',
   notesCreate: 'notes:create',
@@ -83,22 +92,7 @@ export const CH = {
   /** 自建朗读服务探活：返回音色列表，也用来告诉界面「服务起没起」 */
   ttsHealth: 'tts:health',
   /** 合成一句并写磁盘缓存。音频以 WAV 字节回传，失败走结果里的 error */
-  ttsSynthesize: 'tts:synthesize',
-  /**
-   * 学习脉络。阶段进度复用 aiProgress：kind 为 track，label 前缀 track:build / track:gap。
-   * 不另开 track:onProgress，避免和索引、全书要点各听一条通道。
-   */
-  trackGetActive: 'track:getActive',
-  trackListNodes: 'track:listNodes',
-  trackSetBookLinks: 'track:setBookLinks',
-  trackRenameNode: 'track:renameNode',
-  trackComputeSignals: 'track:computeSignals',
-  trackGetLatestGap: 'track:getLatestGap',
-  trackBuild: 'track:build',
-  trackGap: 'track:gap',
-  trackCancel: 'track:cancel',
-  trackMatchBooks: 'track:matchBooks',
-  trackConfirmMatch: 'track:confirmMatch'
+  ttsSynthesize: 'tts:synthesize'
 } as const
 
 export type Channel = (typeof CH)[keyof typeof CH]
@@ -120,6 +114,7 @@ export const API_SHAPE = {
     'searchAll',
     'remove',
     'setPinned',
+    'markUnread',
     'tagsList',
     'tagCreate',
     'tagRename',
@@ -129,7 +124,17 @@ export const API_SHAPE = {
   ],
   reader: ['open', 'saveProgress'],
   bookmarks: ['list', 'add', 'remove'],
-  reading: ['stats', 'addSeconds'],
+  reading: [
+    'stats',
+    'addSeconds',
+    'planList',
+    'planSet',
+    'planRemove',
+    'planStatus',
+    'anchorGet',
+    'settle',
+    'jumpIgnore'
+  ],
   notes: [
     'listChapter',
     'listAll',
@@ -168,22 +173,6 @@ export const API_SHAPE = {
     'mindmap',
     'cancelDigest',
     'cachedResults'
-  ],
-  /**
-   * 没有 onProgress：界面订 ai.onProgress，用 kind === 'track' 或 label 前缀区分。
-   */
-  track: [
-    'getActive',
-    'listNodes',
-    'setBookLinks',
-    'renameNode',
-    'computeSignals',
-    'getLatestGap',
-    'build',
-    'gap',
-    'cancel',
-    'matchBooks',
-    'confirmMatch'
   ],
   tts: ['health', 'synthesize']
 } as const

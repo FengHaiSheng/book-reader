@@ -5,7 +5,6 @@ import type {
   ImportProgressEvent,
   LibrarySort
 } from '@shared/types'
-import type { TrackMatchResult } from '@shared/track-match'
 
 export type LibraryView = 'grid' | 'list'
 
@@ -14,12 +13,28 @@ export function parseView(raw: string | undefined | null): LibraryView {
   return raw === 'list' ? 'list' : 'grid'
 }
 
-/** 书架分组：平铺列表，或按学习脉络分节 */
-export type LibraryGroupBy = 'list' | 'track'
+/**
+ * 网格每页本数的兜底值：真实值由书架量出来（列 × 行，见 LibraryPage 的 measure），
+ * 首屏还没量到版式时先用它，免得一进来先按 0 本渲染一次。
+ */
+export const SHELF_PAGE_SIZE = 24
 
-/** 设置里的字符串同样只认 'track'，其余一律落回平铺 */
-export function parseGroupBy(raw: string | undefined | null): LibraryGroupBy {
-  return raw === 'track' ? 'track' : 'list'
+/** 页数至少 1：空书架也要能落在第 1 页，页码不从 0 开始算 */
+export function shelfPageCount(total: number, pageSize = SHELF_PAGE_SIZE): number {
+  if (total <= 0) return 1
+  return Math.ceil(total / Math.max(1, pageSize))
+}
+
+/** 0-based 页；负页与越界都得到空数组，翻页时不至于把上一页的书漏出来 */
+export function sliceShelfPage<T>(
+  items: readonly T[],
+  page: number,
+  pageSize = SHELF_PAGE_SIZE
+): T[] {
+  if (page < 0) return []
+  const size = Math.max(1, pageSize)
+  const start = page * size
+  return items.slice(start, start + size)
 }
 
 /** 导入结果里真正新入库的书 id；重复导入的书不算新书 */
@@ -41,40 +56,6 @@ export function summarizeImport(outcomes: readonly ImportOutcome[]): string {
   return parts.join('，')
 }
 
-/** 导入后本地预归位的那一句话；有待确认的书时指路脉络页 */
-export function summarizeMatch(result: TrackMatchResult): string {
-  const n = result.mounted.length
-  const m = result.pending.length
-  const k = result.skipped.filter((item) => item.reason === 'low').length
-  const text = `脉络归位 ${n} 本，待确认 ${m} 本，仍未归类 ${k} 本`
-  return m > 0 ? `${text}，可到脉络页确认` : text
-}
-
-type MatchApi = {
-  getActive: () => Promise<unknown | null>
-  matchBooks: (opts: { bookIds: string[] }) => Promise<TrackMatchResult>
-}
-
-/**
- * 导入结束后的完整提示：先说导入结果；若有新书且存在 active 脉络，再对新书做本地预归位。
- * 归位失败不能把「导入成功」的提示吞掉。
- */
-export async function noticeAfterImport(
-  outcomes: readonly ImportOutcome[],
-  api: MatchApi
-): Promise<string> {
-  const base = summarizeImport(outcomes)
-  const importedIds = importedBookIds(outcomes)
-  if (importedIds.length === 0) return base
-  try {
-    if (!(await api.getActive())) return base
-    const match = await api.matchBooks({ bookIds: importedIds })
-    return `${base}。${summarizeMatch(match)}`
-  } catch {
-    return base
-  }
-}
-
 const PHASE_LABEL: Record<ImportProgressEvent['phase'], string> = {
   hash: '校验文件',
   extract: '解析正文',
@@ -94,6 +75,14 @@ export function progressText(progress: ImportProgressEvent): string {
  */
 export function confirmRemove(book: { title: string }): boolean {
   return window.confirm(`删除《${book.title}》？笔记、高亮与阅读进度会一起删除，不可恢复。`)
+}
+
+/**
+ * 取消在读也要二次确认：进度会被一并清掉，回来时得从第一章重新开始。
+ * 两套视图共用同一句话。
+ */
+export function confirmMarkUnread(book: { title: string }): boolean {
+  return window.confirm(`取消《${book.title}》的在读标记？阅读进度会一起清空。`)
 }
 
 /** 书架筛选条件：状态（null 为不筛）与搜索词（trim 后为空则不筛） */

@@ -5,6 +5,7 @@ import type {
   Bookmark,
   Citation,
   Highlight,
+  ReadingAnchor,
   ReadingPrefs,
   ReaderBook,
   ReadingTarget,
@@ -28,7 +29,7 @@ import { SelectionToolbar, type SelectionState } from './SelectionToolbar'
 import { FindBar } from './FindBar'
 import { isSearchableQuery } from './search'
 import { bookPercent } from './progress'
-import { IDLE_MS, creditMs } from '../reading/tracker'
+import { IDLE_MS, creditMs, planTouchDue } from '../reading/tracker'
 import { setUnrecordedMs } from '../reading/failures'
 import { TypographyPanel } from './TypographyPanel'
 import { FocusSetup } from './FocusSetup'
@@ -36,9 +37,12 @@ import { SpeechPanel } from './SpeechPanel'
 import { useReadAloud } from './useReadAloud'
 import { loadSpeechResume, saveSpeechResume } from './speech-resume'
 import { ComicReader } from './ComicReader'
+import { PlanStrip } from './PlanStrip'
 import { readerBarPadLeft } from './chrome'
 import { AiPanel, type AiSeed } from '../ai/AiPanel'
 import type { ReadingChromeValue } from '../../shell/ReadingChromeContext'
+import { Modal } from '../../shell/Modal'
+import { isFarJump } from './jump'
 
 /** 引用回跳失败时的口径：说清「没定位到」，不假装成功 */
 const CITATION_MISS = '没能在这章正文里定位到这段原文（正文与检索用的文本对不上）。'
@@ -115,6 +119,41 @@ export function ReaderPage({
   const [docVersion, setDocVersion] = useState(0)
   const [page, setPage] = useState(1)
   const [pageCount, setPageCount] = useState(1)
+  /** 当前全书进度，供阅读计划细条本地重算；不额外发 IPC */
+  const [percentNow, setPercentNow] = useState(0)
+  /**
+   * 阅读锚点：上次真正阅读的位置。
+   *
+   * `wander` 表示当前停在一次远端跳转过去的位置上，但进度还没跟过来 ——
+   * 此时顶栏给出「回到阅读位置」，退出书也不会把跳转写进续读位置；
+   * 真读满 30 秒后才弹一句「要把进度更新到这里吗」。
+   */
+  const [anchor, setAnchor] = useState<ReadingAnchor | null>(null)
+  const anchorRef = useRef<ReadingAnchor | null>(null)
+  const ignoredTodayRef = useRef(false)
+  const [wander, setWander] = useState(false)
+  const wanderRef = useRef(false)
+  const setWanderFlag = useCallback((value: boolean): void => {
+    wanderRef.current = value
+    setWander(value)
+  }, [])
+  /**
+   * 「读满 30 秒了，要把进度更新到这里吗？」
+   *
+   * 远端跳转本身不弹窗：先让用户看，真读满一段才问一句；
+   * 问的是「进度要不要跟过来」，不是「能不能跳」。
+   */
+  const [settlePrompt, setSettlePrompt] = useState<{ anchorLabel: string } | null>(null)
+  const settlePromptRef = useRef(false)
+  const closeSettlePrompt = useCallback((): void => {
+    settlePromptRef.current = false
+    setSettlePrompt(null)
+  }, [])
+  const positionRef = useRef<{ chapterId: number | null; cfi: string; percent: number }>({
+    chapterId: null,
+    cfi: '',
+    percent: 0
+  })
   const [panelOpen, setPanelOpen] = useState(false)
   const [highlights, setHighlights] = useState<Highlight[]>([])
   const [selection, setSelection] = useState<SelectionState | null>(null)
@@ -613,16 +652,137 @@ export function ReaderPage({
     [chapterIndex, readable.length, markActivity, stopSpeech]
   )
 
+  /** 锚点所在章节下标；找不到（书被重新导入）返回 -1，此时不弹提示 */
+  const anchorIndex = useCallback((): number => {
+    const target = anchorRef.current
+    if (!target || target.chapterId === null) return -1
+    return readable.findIndex((item) => item.id === target.chapterId)
+  }, [readable])
+
+  const anchorText = useCallback((): string => {
+    const target = anchorRef.current
+    if (!target) return ''
+    const index = anchorIndex()
+    const where = index >= 0 ? `第 ${index + 1} 章` : '上次阅读位置'
+    return `${where} · 全书 ${Math.round(target.percent * 100)}%`
+  }, [anchorIndex])
+
+  /**
+   * 跳转的距离闸门。
+   *
+   * 只在显式跳转（目录、书签、搜索、引用）时调用；正常翻页不经过这里。
+   * 判为远跳时**不弹窗**：先让用户跳过去看，读满 30 秒再由结算前的提示询问
+   * 「要不要把进度更新到这里」——进章节的当下就问，等于拦住了一次正常浏览。
+   */
+  const guardedJump = useCallback(
+    (input: { targetIndex: number; targetPage: number | null; run: () => void }): void => {
+      // 还没有锚点（第一次打开、也没有历史进度）时不进入「随便看看」
+      if (!anchorRef.current) {
+        input.run()
+        return
+      }
+      const paginator = paginatorRef.current
+      const far = isFarJump({
+        fromChapterIndex: chapterIndex,
+        toChapterIndex: input.targetIndex,
+        fromPage: chapterIndex === input.targetIndex ? (paginator?.page ?? null) : null,
+        toPage: input.targetPage
+      })
+      if (!far) {
+        input.run()
+        return
+      }
+      // 位置先过去，但进度不跟：退出书仍回锚点，顶栏给出「回到阅读位置」
+      setWanderFlag(true)
+      input.run()
+    },
+    [chapterIndex, setWanderFlag]
+  )
+
+  /** 翻页后同步页码状态，让位置 effect 重新结算 */
+  const syncPageFromPaginator = useCallback((): void => {
+    const paginator = paginatorRef.current
+    if (!paginator) return
+    setPage(paginator.page + 1)
+    setPageCount(paginator.pages)
+    setPageCfi(paginator.currentCfi())
+  }, [])
+
+  /** 回到锚点：跨章走 pending，同章直接 goToCfi */
+  const returnToAnchor = useCallback((): void => {
+    const target = anchorRef.current
+    if (!target) return
+    const index =
+      target.chapterId === null ? -1 : readable.findIndex((item) => item.id === target.chapterId)
+    if (index < 0) return
+    setWanderFlag(false)
+    if (index !== chapterIndex) {
+      pendingRef.current = { cfi: target.cfi }
+      setChapterIndex(index)
+      return
+    }
+    const paginator = paginatorRef.current
+    if (!paginator || !paginator.goToCfi(target.cfi)) return
+    syncPageFromPaginator()
+  }, [chapterIndex, readable, setWanderFlag, syncPageFromPaginator])
+
+  /**
+   * 当前位置是否仍远离锚点。
+   *
+   * 读满 30 秒时用它决定要不要问一句：用户已经自己翻回锚点附近的话，
+   * 直接按普通阅读结算，不再打扰。
+   */
+  const farFromAnchor = useCallback((): boolean => {
+    const target = anchorRef.current
+    const paginator = paginatorRef.current
+    if (!target || !paginator) return false
+    const anchorIdx =
+      target.chapterId === null ? -1 : readable.findIndex((item) => item.id === target.chapterId)
+    if (anchorIdx < 0) return false
+    return isFarJump({
+      fromChapterIndex: anchorIdx,
+      toChapterIndex: chapterIndex,
+      fromPage: anchorIdx === chapterIndex ? paginator.pageOfCfi(target.cfi) : null,
+      toPage: anchorIdx === chapterIndex ? paginator.page : null
+    })
+  }, [readable, chapterIndex])
+
+  /** 更新进度：结算会把锚点一起前移，并退出「随便看看」 */
+  const confirmSettle = useCallback((): void => {
+    closeSettlePrompt()
+    void settleRef.current(positionRef.current)
+  }, [closeSettlePrompt])
+
+  /** 当天忽略：保持原进度，今天不再追问；顶栏保留回到锚点的入口 */
+  const ignoreSettle = useCallback((): void => {
+    if (book) void window.api.reading.jumpIgnore(book.id).catch(() => {})
+    ignoredTodayRef.current = true
+    closeSettlePrompt()
+    setWanderFlag(true)
+  }, [book, closeSettlePrompt, setWanderFlag])
+
+  /** 回到锚点：关掉提示并带用户回去，进度不变 */
+  const returnFromPrompt = useCallback((): void => {
+    closeSettlePrompt()
+    returnToAnchor()
+  }, [closeSettlePrompt, returnToAnchor])
+
   const goToChapterById = useCallback(
     (chapterId: number) => {
-      markActivity()
       const index = readable.findIndex((item) => item.id === chapterId)
       if (index < 0 || index === chapterIndex) return
-      stopSpeech()
-      pendingRef.current = null
-      setChapterIndex(index)
+      guardedJump({
+        targetIndex: index,
+        targetPage: null,
+        run: () => {
+          markActivity()
+          stopSpeech()
+          pendingRef.current = null
+          setChapterIndex(index)
+        }
+      })
     },
-    [readable, chapterIndex, markActivity, stopSpeech]
+    [readable, chapterIndex, markActivity, stopSpeech, guardedJump]
   )
 
   /**
@@ -633,8 +793,6 @@ export function ReaderPage({
    */
   const goToCitation = useCallback(
     (citation: Citation) => {
-      stopSpeech()
-      setCitationNote(null)
       const index =
         citation.chapterId === null
           ? -1
@@ -642,8 +800,16 @@ export function ReaderPage({
 
       if (index >= 0 && index !== chapterIndex) {
         // 跨章：摘录挂上，等新文档就位后由 ⑤ 号 effect 去定位
-        pendingRef.current = { excerpt: citation.excerpt }
-        setChapterIndex(index)
+        guardedJump({
+          targetIndex: index,
+          targetPage: null,
+          run: () => {
+            stopSpeech()
+            setCitationNote(null)
+            pendingRef.current = { excerpt: citation.excerpt }
+            setChapterIndex(index)
+          }
+        })
         return
       }
       if (index < 0 && citation.chapterId !== null) {
@@ -651,10 +817,23 @@ export function ReaderPage({
         return
       }
       // 就在本章，或引用没带章节号：只在本章里找，不动文档
-      const found = paginatorRef.current?.goToExcerpt(citation.excerpt) ?? false
-      if (!found) setCitationNote(CITATION_MISS)
+      const targetPage = paginatorRef.current?.pageOfExcerpt(citation.excerpt) ?? null
+      guardedJump({
+        targetIndex: chapterIndex,
+        targetPage,
+        run: () => {
+          stopSpeech()
+          setCitationNote(null)
+          const found = paginatorRef.current?.goToExcerpt(citation.excerpt) ?? false
+          if (!found) {
+            setCitationNote(CITATION_MISS)
+            return
+          }
+          syncPageFromPaginator()
+        }
+      })
     },
-    [readable, chapterIndex, stopSpeech]
+    [readable, chapterIndex, stopSpeech, guardedJump, syncPageFromPaginator]
   )
 
   useEffect(() => {
@@ -748,23 +927,35 @@ export function ReaderPage({
    */
   const goToHit = useCallback(
     (hit: SearchHit) => {
-      stopSpeech()
-      setFindNote(null)
       const index =
         hit.chapterId === null ? -1 : readable.findIndex((item) => item.id === hit.chapterId)
-
-      if (index >= 0 && index !== chapterIndex) {
-        pendingRef.current = { excerpt: hit.text, miss: FIND_MISS }
-        setChapterIndex(index)
-        return
-      }
       if (index < 0) {
         setFindNote(FIND_NO_CHAPTER)
         return
       }
-      if (!paginatorRef.current?.goToExcerpt(hit.text)) setFindNote(FIND_MISS)
+      const targetPage =
+        index === chapterIndex ? (paginatorRef.current?.pageOfExcerpt(hit.text) ?? null) : null
+
+      guardedJump({
+        targetIndex: index,
+        targetPage,
+        run: () => {
+          stopSpeech()
+          setFindNote(null)
+          if (index !== chapterIndex) {
+            pendingRef.current = { excerpt: hit.text, miss: FIND_MISS }
+            setChapterIndex(index)
+            return
+          }
+          if (!paginatorRef.current?.goToExcerpt(hit.text)) {
+            setFindNote(FIND_MISS)
+            return
+          }
+          syncPageFromPaginator()
+        }
+      })
     },
-    [readable, chapterIndex, stopSpeech]
+    [readable, chapterIndex, stopSpeech, guardedJump, syncPageFromPaginator]
   )
 
   /** 点某一条结果：先记住是第几条（查找条要显示「第 N / M 条」），再跳过去 */
@@ -824,6 +1015,8 @@ export function ReaderPage({
    * 拿字数当分母只会造出一个看着精确、实际是猜的百分比。
    */
   const saveNow = useCallback(() => {
+    // 停在远跳过去、还没确认更新进度的位置上时不落库：退出后重新打开应回到锚点
+    if (wanderRef.current) return
     const paginator = paginatorRef.current
     if (!book || !paginator || !chapter) return
     void window.api.reader.saveProgress({
@@ -853,6 +1046,27 @@ export function ReaderPage({
   useEffect(() => {
     setPageCfi(paginatorRef.current?.currentCfi() ?? null)
   }, [page, pageCount, chapterIndex, docVersion])
+
+  // 计划细条用的当前进度：与 saveProgress、书签共用同一个公式
+  useEffect(() => {
+    const paginator = paginatorRef.current
+    if (!book || !paginator || !chapter) return
+    // 换章瞬间 ref 里可能还是上一章的分页器；spine 对不上就等新文档就位
+    if (paginator.spine !== (chapter.spineIndex ?? chapterIndex)) return
+    const value = bookPercent(chapterIndex, paginator.chapterFraction(), readable.length)
+    const cfi = paginator.currentCfi()
+    positionRef.current = { chapterId: chapter.id, cfi, percent: value }
+    setPercentNow(value)
+  }, [book, chapter, page, pageCount, chapterIndex, docVersion, readable.length])
+
+  /** 漫画翻页：更新位置并重置「读满」计时，停在某页读够时间才算推进 */
+  const comicPositionChange = useCallback(
+    (position: { chapterId: number; cfi: string; percent: number }): void => {
+      positionRef.current = position
+      planDwellRef.current = 0
+    },
+    []
+  )
 
   const addBookmark = useCallback(async () => {
     const paginator = paginatorRef.current
@@ -894,36 +1108,45 @@ export function ReaderPage({
    */
   const goToBookmark = useCallback(
     (mark: Bookmark) => {
-      stopSpeech()
-      setBookmarkNote(null)
       const index =
         mark.chapterId === null ? -1 : readable.findIndex((item) => item.id === mark.chapterId)
       if (index < 0) {
         setCitationNote(BOOKMARK_NO_CHAPTER)
         return
       }
-      if (index !== chapterIndex) {
-        // 跨章：把 CFI 与摘录一起挂上，新文档就位后由第 ⑤ 步去定位
-        pendingRef.current = { cfi: mark.cfi, excerpt: mark.excerpt, miss: BOOKMARK_MISS }
-        setChapterIndex(index)
-        return
-      }
-      const paginator = paginatorRef.current
-      if (!paginator) return
-      if (paginator.goToCfi(mark.cfi)) {
-        setPage(paginator.page + 1)
-        setPageCount(paginator.pages)
-        setPageCfi(mark.cfi)
-        return
-      }
-      if (mark.excerpt !== '' && paginator.goToExcerpt(mark.excerpt)) {
-        setPage(paginator.page + 1)
-        setPageCount(paginator.pages)
-        return
-      }
-      setCitationNote(BOOKMARK_MISS)
+      const paginator = index === chapterIndex ? paginatorRef.current : null
+      const targetPage = paginator
+        ? (paginator.pageOfCfi(mark.cfi) ??
+          (mark.excerpt !== '' ? paginator.pageOfExcerpt(mark.excerpt) : null))
+        : null
+
+      guardedJump({
+        targetIndex: index,
+        targetPage,
+        run: () => {
+          stopSpeech()
+          setBookmarkNote(null)
+          if (index !== chapterIndex) {
+            // 跨章：把 CFI 与摘录一起挂上，新文档就位后由第 ⑤ 步去定位
+            pendingRef.current = { cfi: mark.cfi, excerpt: mark.excerpt, miss: BOOKMARK_MISS }
+            setChapterIndex(index)
+            return
+          }
+          const current = paginatorRef.current
+          if (!current) return
+          if (current.goToCfi(mark.cfi)) {
+            syncPageFromPaginator()
+            return
+          }
+          if (mark.excerpt !== '' && current.goToExcerpt(mark.excerpt)) {
+            syncPageFromPaginator()
+            return
+          }
+          setCitationNote(BOOKMARK_MISS)
+        }
+      })
     },
-    [readable, chapterIndex, stopSpeech]
+    [readable, chapterIndex, stopSpeech, guardedJump, syncPageFromPaginator]
   )
 
   // 书签提示与引用提示一样是「事件不是状态」，过一会儿收掉
@@ -946,20 +1169,122 @@ export function ReaderPage({
   const creditRef = useRef(0)
   const lastTickRef = useRef(0)
   const readingFailRef = useRef(0)
+  /**
+   * 结算的两个输入：当前进度与「本章 / 本页已经连续读了多久」。
+   *
+   * 只有读满一段才结算，目录跳章、随便翻页不会动锚点与计划快照。
+   * 用 ref 是因为计时心跳是稳定回调，不能每章重建一次 interval。
+   */
+  const bookIdRef = useRef('')
+  const planDwellRef = useRef(0)
+
+  useEffect(() => {
+    bookIdRef.current = book?.id ?? ''
+  }, [book])
+
+  // 锚点与「今天已忽略」只在进书时取一次；之后的推进由结算自己维护
+  useEffect(() => {
+    if (!book) return
+    let alive = true
+    void window.api.reading.anchorGet(book.id).then(
+      (state) => {
+        if (!alive) return
+        anchorRef.current = state.anchor
+        setAnchor(state.anchor)
+        ignoredTodayRef.current = state.ignoredToday
+      },
+      () => {
+        // 读不到锚点只是少了「回到阅读位置」，不该挡住阅读
+      }
+    )
+    return () => {
+      alive = false
+    }
+  }, [book])
+
+  /** 读满一段后结算：更新位置、锚点与计划快照（主进程按有没有计划决定快照） */
+  const settlePosition = useCallback(
+    async (position: { chapterId: number | null; cfi: string; percent: number }): Promise<void> => {
+      if (!book || position.chapterId === null || position.cfi === '') return
+      try {
+        await window.api.reading.settle(
+          book.id,
+          position.chapterId,
+          position.cfi,
+          position.percent
+        )
+        const next: ReadingAnchor = {
+          chapterId: position.chapterId,
+          cfi: position.cfi,
+          percent: position.percent
+        }
+        anchorRef.current = next
+        setAnchor(next)
+        setWanderFlag(false)
+      } catch {
+        // 结算失败不打断阅读；下一次读满会再试
+      }
+    },
+    [book, setWanderFlag]
+  )
+
+  const settleRef = useRef(settlePosition)
+  useEffect(() => {
+    settleRef.current = settlePosition
+  }, [settlePosition])
+
+  // 心跳是稳定回调，不能每章重建；把「离锚点多远」「锚点怎么说」放进 ref 里读最新值
+  const farFromAnchorRef = useRef(farFromAnchor)
+  useEffect(() => {
+    farFromAnchorRef.current = farFromAnchor
+  }, [farFromAnchor])
+  const anchorTextRef = useRef(anchorText)
+  useEffect(() => {
+    anchorTextRef.current = anchorText
+  }, [anchorText])
+
+  // 换章重新计时：上一章读的时间不能算成这一章的「读满」
+  useEffect(() => {
+    planDwellRef.current = 0
+  }, [book?.id, chapterIndex])
 
   const pump = useCallback((now: number): void => {
-    creditRef.current += creditMs({
+    const credited = creditMs({
       now,
       lastTickAt: lastTickRef.current,
       lastActivityAt: activityRef.current,
       // 分页器不在位（换章载入中）时不算：那一段屏幕上根本没有正文；
-      // 漫画没有分页器，只要书开着，翻页与阅读同样在计时
+      // 漫画没有分页器，只要书开着，翻页与阅读同样在计时。
+      // 弹着「要不要更新进度」时也停表：这一段是在做选择，不是在读书
       active:
         visibleRef.current &&
         focusedRef.current &&
+        !settlePromptRef.current &&
         (paginatorRef.current !== null || comicModeRef.current),
       idleMs: IDLE_MS
     })
+    creditRef.current += credited
+    if (credited > 0) {
+      planDwellRef.current += credited
+      // 读满一个窗口才结算：正常翻页、滚动不经过任何提示
+      if (planTouchDue(planDwellRef.current)) {
+        planDwellRef.current = 0
+        const position = positionRef.current
+        if (bookIdRef.current === '' || position.chapterId === null || position.cfi === '') {
+          // 位置还没就位：这一轮不结算，下一轮再说
+        } else if (settlePromptRef.current) {
+          // 提示还开着，不叠第二个
+        } else if (wanderRef.current && farFromAnchorRef.current()) {
+          // 远跳之后真读满了一段：这时才问「进度要不要跟过来」
+          if (!ignoredTodayRef.current) {
+            settlePromptRef.current = true
+            setSettlePrompt({ anchorLabel: anchorTextRef.current() })
+          }
+        } else {
+          void settleRef.current(position)
+        }
+      }
+    }
     lastTickRef.current = now
   }, [])
 
@@ -968,7 +1293,8 @@ export function ReaderPage({
     const seconds = Math.floor(creditRef.current / 1000)
     if (seconds <= 0) return
     try {
-      await window.api.reading.addSeconds(seconds)
+      // bookId 一起上报：统计要能回答「时间花在哪本书上」，空串进早期记录桶
+      await window.api.reading.addSeconds(book?.id ?? '', seconds)
       // 清零放在成功分支的第一句：没确认写进去就清零等于把这段时长弄丢了
       creditRef.current -= seconds * 1000
       readingFailRef.current = 0
@@ -978,7 +1304,7 @@ export function ReaderPage({
       // 一次失败多半是瞬时抖动，连着两次才在设置页明说「有多少没能记入」
       if (readingFailRef.current >= 2) setUnrecordedMs(creditRef.current)
     }
-  }, [pump])
+  }, [pump, book])
 
   const flushReadingRef = useRef(flushReading)
   useEffect(() => {
@@ -1604,6 +1930,7 @@ export function ReaderPage({
         shellSidebarWidth={shellSidebarWidth}
         exitConfirmOpen={exitConfirmOpen}
         onRequestExit={onRequestExit}
+        onPositionChange={comicPositionChange}
       />
     )
   }
@@ -1617,6 +1944,16 @@ export function ReaderPage({
           {readable[chapterIndex]?.title ?? ''}
         </span>
         <span className="reader__spacer" />
+        {wander && (
+          <button
+            type="button"
+            className="btn btn--on"
+            title={anchor === null ? undefined : `上次读到${anchorText()}`}
+            onClick={returnToAnchor}
+          >
+            回到阅读位置
+          </button>
+        )}
         <button type="button" className="btn" onClick={() => turn(-1)}>
           上一页
         </button>
@@ -1695,6 +2032,38 @@ export function ReaderPage({
           专注
         </button>
       </div>
+      {!focus && book && (
+        <PlanStrip
+          bookId={book.id}
+          title={book.title}
+          percent={percentNow}
+          chapterCount={Math.max(1, readable.length)}
+          totalPages={Math.max(1, readable.length)}
+        />
+      )}
+      {settlePrompt && (
+        <Modal title="把阅读进度更新到这里？" onClose={closeSettlePrompt}>
+          <p className="jump-modal__text">
+            你已经在这一章读了 30 秒。上次读到{settlePrompt.anchorLabel}
+            ，要把阅读进度更新到当前位置吗？
+          </p>
+          <p className="jump-modal__hint">
+            「当天忽略」会保持原进度、今天不再提示，也能接着往下看；之后可以随时点顶栏的「回到阅读位置」回去。
+          </p>
+          <div className="jump-modal__acts">
+            <button type="button" className="btn" onClick={ignoreSettle}>
+              当天忽略
+            </button>
+            <button type="button" className="btn" onClick={returnFromPrompt}>
+              回到阅读位置
+            </button>
+            <span className="jump-modal__spacer" />
+            <button type="button" className="btn btn--primary" onClick={confirmSettle}>
+              更新进度
+            </button>
+          </div>
+        </Modal>
+      )}
       {findOpen && (
         <FindBar
           query={findQuery}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReaderBook } from '@shared/types'
 import { readerBarPadLeft } from './chrome'
+import { PlanStrip } from './PlanStrip'
 
 /** 翻页后延迟落库：连着翻十页不该发十次 IPC */
 const SAVE_DEBOUNCE_MS = 500
@@ -16,7 +17,8 @@ export function ComicReader({
   startChapterId,
   shellSidebarWidth,
   exitConfirmOpen = false,
-  onRequestExit
+  onRequestExit,
+  onPositionChange
 }: {
   book: ReaderBook
   /** 上次读到的那一页（chapter id）；找不到就从头开始 */
@@ -27,6 +29,8 @@ export function ComicReader({
   exitConfirmOpen?: boolean
   /** 请求离开阅读（由壳层弹出确认） */
   onRequestExit: () => void
+  /** 当前页变化时通知外层：用于计划结算与重置「读满」计时 */
+  onPositionChange: (position: { chapterId: number; cfi: string; percent: number }) => void
 }) {
   /** 每页就是一条 chapter，href 指向 media/ 下的图片 */
   const pages = useMemo(() => book.chapters.filter((item) => item.href !== ''), [book])
@@ -44,6 +48,18 @@ export function ComicReader({
 
   const step = spread ? 2 : 1
   const lastVisible = Math.min(index + step - 1, total - 1)
+  const percent = total > 0 ? Math.min(1, (lastVisible + 1) / total) : 0
+
+  // 翻页后把位置交给外层：进度变了就重新计「这一页读了多久」
+  useEffect(() => {
+    const page = pages[lastVisible]
+    if (!page) return
+    onPositionChange({
+      chapterId: page.id,
+      cfi: `page:${lastVisible + 1}`,
+      percent
+    })
+  }, [pages, lastVisible, percent, onPositionChange])
 
   const turn = useCallback(
     (direction: 1 | -1) => {
@@ -66,9 +82,9 @@ export function ComicReader({
       // 漫画的位置就是页码。cfi 列非空，这里存一个不会与文字 CFI 混淆的形状
       cfi: `page:${lastVisible + 1}`,
       chapterId: page.id,
-      percent: Math.min(1, (lastVisible + 1) / total)
+      percent
     })
-  }, [book.id, pages, index, lastVisible, total])
+  }, [book.id, pages, index, lastVisible, total, percent])
 
   const saveNowRef = useRef(saveNow)
   useEffect(() => {
@@ -160,6 +176,14 @@ export function ComicReader({
           下一页
         </button>
       </div>
+
+      <PlanStrip
+        bookId={book.id}
+        title={book.title}
+        percent={percent}
+        chapterCount={Math.max(1, total)}
+        totalPages={Math.max(1, total)}
+      />
 
       <div className="comic" ref={stageRef} onClick={onStageClick}>
         {total === 0 && <p className="reader__status">这本书里没有可显示的页面。</p>}

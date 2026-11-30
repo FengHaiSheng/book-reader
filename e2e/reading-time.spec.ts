@@ -63,6 +63,15 @@ test('阅读时长：退出时结算，两段阅读累加而不是覆盖，全�
   // 累加写：第二段记进去之后，今日是两段之和；若写成覆盖，这里只会是第二段那 3 秒
   await expect.poll(() => todaySeconds(win)).toBeGreaterThanOrEqual(first + 2)
 
+  // 时长要能归属到具体这本书，报告页的「按书分布」才有数据
+  const books = await win.evaluate(
+    async () => (await (window as any).api.reading.stats()).books as {
+      bookId: string | null
+      seconds: number
+    }[]
+  )
+  expect(books.some((item) => item.bookId !== null && item.seconds > 0)).toBe(true)
+
   // 零 AI 证据：这条通道一个字都没发给模型
   const calls = await aiCallCount(app)
   expect(calls.chat).toBe(0)

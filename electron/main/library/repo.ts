@@ -303,6 +303,20 @@ export function updateBookStatus(
 }
 
 /**
+ * 取消在读：书回到「未开始」，阅读进度一起清掉——留着百分比会让「未开始」的书
+ * 仍然顶着进度环，再打开一次又立刻变回在读。
+ *
+ * 只删 reading_progress，保留 reading_progress_daily：那份是阅读历史，
+ * 阅读报告与计划节奏还要用。
+ */
+export function markBookUnread(db: Database.Database, bookId: string): void {
+  db.transaction(() => {
+    db.prepare('DELETE FROM reading_progress WHERE book_id = ?').run(bookId)
+    updateBookStatus(db, bookId, 'unread')
+  })()
+}
+
+/**
  * 置顶 / 取消置顶。上限只在这里校验一次：写库是同步的，
  * 界面并发点两下也不会挤出第三本。
  */

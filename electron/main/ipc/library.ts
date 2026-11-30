@@ -23,6 +23,7 @@ import {
   libraryStats,
   listBooks,
   listChapters,
+  markBookUnread,
   searchAllChunks,
   searchChunks,
   setBookPinned
@@ -187,6 +188,14 @@ export function registerLibraryIpc(): void {
     const db = getDatabase()
     db.transaction(() => deleteBookRows(db, bookId))()
     rmSync(bookDir(bookId), { recursive: true, force: true })
+  })
+
+  ipcMain.handle(CH.libraryMarkUnread, (_event, bookId: string) => {
+    try {
+      markBookUnread(getDatabase(), bookId)
+    } catch (error) {
+      return fail(error, '没有取消掉在读标记')
+    }
   })
 
   // 上限错误要原样交给界面提示，所以走结果信封而不是 throw（throw 会被套上英文前缀）

@@ -29,8 +29,8 @@ export type AiStubOptions = {
   /** 非流式（结构化）回答的正文，会被塞进 choices[0].message.content */
   payload?: Record<string, unknown>
   /**
-   * 按调用顺序依次返回的结构化回答。脉络生成会连发两次（骨架 + 挂书建议），
-   * 用同一份 payload 两阶段都能解析时没必要拆；需要各自不同时用这个。
+   * 按调用顺序依次返回的结构化回答。同一份 payload 能满足时没必要拆；
+   * 需要每次调用各自不同时用这个。
    */
   payloads?: Record<string, unknown>[]
 }

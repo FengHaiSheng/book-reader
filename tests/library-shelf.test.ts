@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { BookSummary, BookTag, BookStatus } from '../shared/types'
 import {
   BOOK_CARD_RING_C,
@@ -10,11 +10,12 @@ import {
   parseView,
   progressLabel,
   progressText,
+  SHELF_PAGE_SIZE,
+  shelfPageCount,
+  sliceShelfPage,
   sortBooks,
   statusLabel,
-  summarizeImport,
-  summarizeMatch,
-  noticeAfterImport
+  summarizeImport
 } from '../src/features/library/shelf'
 
 function book(
@@ -89,6 +90,41 @@ describe('progressText', () => {
     expect(
       progressText({ phase: 'extract', done: 4, total: 120, fileIndex: 1, fileCount: 3, fileName: 'b.epub' })
     ).toBe('第 2/3 本 · 解析正文 4/120')
+  })
+})
+
+describe('shelfPageCount / sliceShelfPage', () => {
+  const books = Array.from({ length: 30 }, (_, index) => book({ id: `${index}`, title: `${index}` }))
+
+  it('空书架也有 1 页，其余按每页数量向上取整', () => {
+    expect(shelfPageCount(0)).toBe(1)
+    expect(shelfPageCount(1)).toBe(1)
+    expect(shelfPageCount(SHELF_PAGE_SIZE)).toBe(1)
+    expect(shelfPageCount(SHELF_PAGE_SIZE + 1)).toBe(2)
+    expect(shelfPageCount(30)).toBe(2)
+  })
+
+  it('按页切出这一段，末页可以不满', () => {
+    expect(sliceShelfPage(books, 0).map((b) => b.id)).toEqual(
+      books.slice(0, SHELF_PAGE_SIZE).map((b) => b.id)
+    )
+    expect(sliceShelfPage(books, 1).map((b) => b.id)).toEqual(
+      books.slice(SHELF_PAGE_SIZE).map((b) => b.id)
+    )
+  })
+
+  it('负页与越界页给空数组', () => {
+    expect(sliceShelfPage(books, -1)).toEqual([])
+    expect(sliceShelfPage(books, 2)).toEqual([])
+  })
+
+  it('每页本数可由版式覆盖：按传入的 size 切页与算页数', () => {
+    expect(shelfPageCount(30, 8)).toBe(4)
+    expect(shelfPageCount(30, 10)).toBe(3)
+    expect(sliceShelfPage(books, 2, 10).map((b) => b.id)).toEqual(
+      books.slice(20, 30).map((b) => b.id)
+    )
+    expect(sliceShelfPage(books, 1, 12)).toHaveLength(12)
   })
 })
 
@@ -229,72 +265,5 @@ describe('formatBytes', () => {
     expect(formatBytes(Math.round(4.2 * 1024 * 1024))).toBe('4.2 MB')
     expect(formatBytes(218 * 1024 * 1024)).toBe('218 MB')
     expect(formatBytes(Math.round(1.5 * 1024 ** 3))).toBe('1.5 GB')
-  })
-})
-
-describe('summarizeMatch', () => {
-  it('只统计 low 的未归类，already-linked 不算', () => {
-    expect(
-      summarizeMatch({
-        mounted: [{ bookId: 'a', nodeIds: ['n1'] }],
-        pending: [],
-        skipped: [
-          { bookId: 'b', reason: 'low' },
-          { bookId: 'c', reason: 'already-linked' }
-        ]
-      })
-    ).toBe('脉络归位 1 本，待确认 0 本，仍未归类 1 本')
-  })
-
-  it('有待确认时提示去脉络页', () => {
-    expect(
-      summarizeMatch({
-        mounted: [],
-        pending: [{ bookId: 'a', candidates: [] }],
-        skipped: []
-      })
-    ).toBe('脉络归位 0 本，待确认 1 本，仍未归类 0 本，可到脉络页确认')
-  })
-})
-
-describe('noticeAfterImport', () => {
-  const imported = [{ status: 'imported' as const, bookId: 'a', title: '夏夜' }]
-  const result = { mounted: [{ bookId: 'a', nodeIds: ['n'] }], pending: [], skipped: [] }
-
-  it('没有 active 脉络时不调用 matchBooks', async () => {
-    const matchBooks = vi.fn()
-    const text = await noticeAfterImport(imported, { getActive: async () => null, matchBooks })
-    expect(matchBooks).not.toHaveBeenCalled()
-    expect(text).toBe('导入 1 本')
-  })
-
-  it('没有新导入的书时不查 active', async () => {
-    const getActive = vi.fn()
-    const text = await noticeAfterImport(
-      [{ status: 'duplicate', bookId: 'a', title: '夏夜' }],
-      { getActive, matchBooks: vi.fn() }
-    )
-    expect(getActive).not.toHaveBeenCalled()
-    expect(text).toBe('1 本已在书库里《夏夜》')
-  })
-
-  it('有 active 时只对新导入的书匹配并拼接文案', async () => {
-    const matchBooks = vi.fn(async () => result)
-    const text = await noticeAfterImport(
-      [...imported, { status: 'duplicate', bookId: 'b', title: '旧书' }],
-      { getActive: async () => ({}), matchBooks }
-    )
-    expect(matchBooks).toHaveBeenCalledWith({ bookIds: ['a'] })
-    expect(text).toBe('导入 1 本，1 本已在书库里《旧书》。脉络归位 1 本，待确认 0 本，仍未归类 0 本')
-  })
-
-  it('匹配失败不影响导入提示', async () => {
-    const text = await noticeAfterImport(imported, {
-      getActive: async () => ({}),
-      matchBooks: async () => {
-        throw new Error('boom')
-      }
-    })
-    expect(text).toBe('导入 1 本')
   })
 })

@@ -8,6 +8,19 @@
 /** 五分钟没有任何操作就停表，之后的时间不再累加 */
 export const IDLE_MS = 5 * 60 * 1000
 
+/**
+ * 在同一章 / 同一页连续读满这么久，才把当前位置记进阅读计划的每日快照。
+ *
+ * 目录里随便翻翻、跳到第 20 章看一眼就走，不该让计划以为已经读到 20 章；
+ * 真正读上 30 秒才算是「读到了这里」。这个阈值只影响计划，不影响阅读时长统计。
+ */
+export const PLAN_TOUCH_MS = 30 * 1000
+
+/** 攒够一个阈值就该上报一次计划快照。上报后清零，继续读会继续推进。 */
+export function planTouchDue(accumulatedMs: number): boolean {
+  return accumulatedMs >= PLAN_TOUCH_MS
+}
+
 export type TrackerCreditInput = {
   /** 现在 */
   now: number

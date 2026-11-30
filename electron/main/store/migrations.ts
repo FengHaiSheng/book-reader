@@ -290,5 +290,94 @@ export const migrations: Migration[] = [
         CREATE INDEX idx_books_pinned ON books(pinned_at DESC) WHERE pinned_at IS NOT NULL;
       `)
     }
+  },
+  {
+    version: 10,
+    up: (db) => {
+      /** 学习脉络功能已移除，清掉它留下的表。先删子表，避免外键引用报错。 */
+      db.exec(`
+        DROP TABLE IF EXISTS track_ai_results;
+        DROP TABLE IF EXISTS track_node_books;
+        DROP TABLE IF EXISTS track_nodes;
+        DROP TABLE IF EXISTS tracks;
+      `)
+    }
+  },
+  {
+    version: 11,
+    up: (db) => {
+      /**
+       * reading_time 从「一天一行」改成「一天一本书一行」。
+       *
+       * 旧数据无法追溯书籍归属，全部归入 book_id = '' 的早期记录桶，
+       * 而不是猜一个 bookId。不设外键：删书不该让累计阅读时长变少。
+       */
+      db.exec(`
+        CREATE TABLE reading_time_v11 (
+          day        TEXT NOT NULL,
+          book_id    TEXT NOT NULL DEFAULT '',
+          seconds    INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (day, book_id)
+        );
+        INSERT INTO reading_time_v11 (day, book_id, seconds, updated_at)
+          SELECT day, '', seconds, updated_at FROM reading_time;
+        DROP TABLE reading_time;
+        ALTER TABLE reading_time_v11 RENAME TO reading_time;
+        CREATE INDEX idx_reading_time_book ON reading_time(book_id);
+      `)
+    }
+  },
+  {
+    version: 12,
+    up: (db) => {
+      /**
+       * 阅读计划与每日进度快照。
+       *
+       * 快照取当天最大值（只增不减），重读回退不会污染节奏；
+       * 两张表都跟随书籍删除级联 —— 书没了，计划与快照就没有意义。
+       */
+      db.exec(`
+        CREATE TABLE reading_plans (
+          book_id     TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+          target_date TEXT NOT NULL,
+          created_at  INTEGER NOT NULL,
+          updated_at  INTEGER NOT NULL
+        );
+        CREATE TABLE reading_progress_daily (
+          book_id    TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+          day        TEXT NOT NULL,
+          percent    REAL NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (book_id, day)
+        );
+        CREATE INDEX idx_progress_daily_book ON reading_progress_daily(book_id, day);
+      `)
+    }
+  },
+  {
+    version: 13,
+    up: (db) => {
+      /**
+       * 阅读锚点与「当天忽略远端跳转」的记录。
+       *
+       * 锚点 = 上次真正阅读的位置（读满 30 秒或确认更新进度时前移），
+       * 与 reading_progress（当前停留位置）分开存：翻目录跳到别处不会把它带走，
+       * 「回到阅读位置」才有落点。两张表都跟随书籍删除级联。
+       */
+      db.exec(`
+        CREATE TABLE reading_anchors (
+          book_id    TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+          chapter_id INTEGER,
+          cfi        TEXT NOT NULL,
+          percent    REAL NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE reading_jump_ignores (
+          book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+          day     TEXT NOT NULL
+        );
+      `)
+    }
   }
 ]
