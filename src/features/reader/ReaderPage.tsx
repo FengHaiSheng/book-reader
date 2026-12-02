@@ -1059,6 +1059,20 @@ export function ReaderPage({
     setPercentNow(value)
   }, [book, chapter, page, pageCount, chapterIndex, docVersion, readable.length])
 
+  // 计划里的「今日还需读 N 页」按排版折算：把每章页数记下来，报告页也能算。
+  // 拖窗口会连续重排，等排版稳定一下再写，避免一次拖动打出一串写入。
+  const savedPagesRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!book || isComic || pageCount < 1) return
+    const mark = `${book.id}:${pageCount}`
+    if (savedPagesRef.current === mark) return
+    const timer = window.setTimeout(() => {
+      savedPagesRef.current = mark
+      void window.api.settings.set(`reader.pages.${book.id}`, String(pageCount))
+    }, 600)
+    return () => window.clearTimeout(timer)
+  }, [book, isComic, pageCount])
+
   /** 漫画翻页：更新位置并重置「读满」计时，停在某页读够时间才算推进 */
   const comicPositionChange = useCallback(
     (position: { chapterId: number; cfi: string; percent: number }): void => {
@@ -2038,7 +2052,7 @@ export function ReaderPage({
           title={book.title}
           percent={percentNow}
           chapterCount={Math.max(1, readable.length)}
-          totalPages={Math.max(1, readable.length)}
+          chapterPages={Math.max(1, pageCount)}
         />
       )}
       {settlePrompt && (

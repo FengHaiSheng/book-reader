@@ -19,23 +19,41 @@ export function daysLeftOf(targetDate: string, today: string): number {
   return Math.max(1, daysBetween(today, targetDate) + 1)
 }
 
-/** 今日应达到的全书进度。已完成的书直接是 1。 */
+/**
+ * 今日应达到的全书进度。已完成的书直接是 1。
+ *
+ * `start` 是今天开始前读完的进度，不是此刻的进度。拿此刻进度现算的话，
+ * 每读一页目标就往前挪一截，目标永远追不上，「今日已完成」也就永远到不了。
+ */
 export function dailyTargetPercent(
-  current: number,
+  start: number,
   targetDate: string,
   today: string
 ): number {
-  const now = clamp01(current)
-  if (now >= 0.99) return 1
-  return clamp01(now + (1 - now) / daysLeftOf(targetDate, today))
+  const base = clamp01(start)
+  if (base >= 0.99) return 1
+  return clamp01(base + (1 - base) / daysLeftOf(targetDate, today))
 }
 
 export function todayRemainingPercent(
-  current: number,
+  start: number,
   targetDate: string,
   today: string
 ): number {
-  return Math.max(0, dailyTargetPercent(current, targetDate, today) - clamp01(current))
+  return Math.max(0, dailyTargetPercent(start, targetDate, today) - clamp01(start))
+}
+
+/**
+ * 进度折算成页数。
+ *
+ * 文字书没有固定页码，全书页数由调用方按当前排版估出来（每章页数 × 章节数）；
+ * 漫画 / PDF 直接用总页数。向上取整，没有剩余时是 0。
+ */
+export function remainingPages(percent: number, totalPages: number): number {
+  const total = Math.max(1, Math.floor(totalPages))
+  const value = clamp01(percent)
+  if (value <= 0) return 0
+  return Math.min(total, Math.ceil(value * total))
 }
 
 /**

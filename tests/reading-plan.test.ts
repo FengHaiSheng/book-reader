@@ -8,6 +8,7 @@ import {
   planPace,
   planStatusOf,
   predictFinishDate,
+  remainingPages,
   targetPositionOf,
   todayRemainingPercent
 } from '../shared/reading-plan'
@@ -47,6 +48,29 @@ describe('今日目标', () => {
 
   it('已完成的书今日目标固定为 1', () => {
     expect(dailyTargetPercent(0.995, '2026-12-30', TODAY)).toBe(1)
+  })
+
+  it('目标以今天开始前的进度为基准，读了一部分也不会把目标推远', () => {
+    const start = 0.2
+    const target = dailyTargetPercent(start, '2026-12-03', TODAY)
+    expect(target).toBeCloseTo(0.4, 10)
+    // 今天已经读到 0.4，还差 0：目标不会跟着往前跑
+    expect(Math.max(0, target - 0.4)).toBeCloseTo(0, 10)
+    // 拿此刻进度现算的话目标会跳到 0.55，这正是要避免的
+    expect(dailyTargetPercent(0.4, '2026-12-03', TODAY)).toBeCloseTo(0.55, 10)
+  })
+})
+
+describe('剩余页数', () => {
+  it('按进度占比向上取整，读完就是 0 页', () => {
+    expect(remainingPages(0.05, 100)).toBe(5)
+    expect(remainingPages(0.051, 100)).toBe(6)
+    expect(remainingPages(0, 100)).toBe(0)
+    expect(remainingPages(1, 100)).toBe(100)
+  })
+
+  it('总页数为 0 时按一页算，不出现分母为零', () => {
+    expect(remainingPages(0.5, 0)).toBe(1)
   })
 })
 

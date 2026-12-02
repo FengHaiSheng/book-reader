@@ -560,8 +560,12 @@ export type ReadingPlanView = {
   kind: BookKind
   percent: number
   targetDate: string
+  /** 今天开始前的计划进度，今日目标以它为基准，读一页目标不会跟着往前跑 */
+  todayStartPercent: number
   todayTargetPercent: number
   todayRemainingPercent: number
+  /** 今日还需读的页数；文字书按上次排版的每章页数折算，排过版之前为 null */
+  todayRemainingPages: number | null
   /** 无时长数据时为 null；按当前速度外推的整本时长 */
   secondsPerFullBook: number | null
   todayRemainingSeconds: number | null

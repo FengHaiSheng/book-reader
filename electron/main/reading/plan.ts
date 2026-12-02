@@ -7,6 +7,7 @@ import {
   planPace,
   planStatusOf,
   predictFinishDate,
+  remainingPages,
   targetPositionOf,
   type PlanSnapshot
 } from '@shared/reading-plan'
@@ -70,6 +71,31 @@ function bookSeconds(db: Database.Database, bookId: string): number {
   return row.seconds
 }
 
+/** 阅读器上次排版出来的「每章页数」：文字书的全书页数按它 × 章节数折算。 */
+function pagesPerChapter(db: Database.Database, bookId: string): number | null {
+  const row = db
+    .prepare('SELECT value FROM settings WHERE key = ?')
+    .get(`reader.pages.${bookId}`) as { value: string } | undefined
+  const pages = Number(row?.value)
+  return Number.isFinite(pages) && pages >= 1 ? Math.floor(pages) : null
+}
+
+/** 今天开始前已经读完的进度。今天还没读过时就是计划进度本身。 */
+function progressBeforeToday(
+  db: Database.Database,
+  bookId: string,
+  today: string
+): number | null {
+  const row = db
+    .prepare(
+      `SELECT MAX(percent) AS percent FROM reading_progress_daily
+       WHERE book_id = ? AND day < ?`
+    )
+    .get(bookId, today) as { percent: number | null }
+  if (row.percent === null) return null
+  return Math.min(1, Math.max(0, row.percent))
+}
+
 /** 最近 30 天的进度快照。今天没有真正的阅读就不会有今天的行，不拿当前进度补。 */
 function recentSnapshots(
   db: Database.Database,
@@ -108,7 +134,12 @@ export function buildPlanView(
     predictedDate
   })
 
-  const todayTargetPercent = dailyTargetPercent(current, plan.targetDate, today)
+  /**
+   * 今日目标以「今天开始前」的进度为基准：拿此刻进度现算的话，
+   * 每读一页目标就往前挪一截，永远追不上。
+   */
+  const todayStartPercent = progressBeforeToday(db, bookId, today) ?? current
+  const todayTargetPercent = dailyTargetPercent(todayStartPercent, plan.targetDate, today)
   const todayRemainingPercent = Math.max(0, todayTargetPercent - current)
   const fullBook = estimateFullBookSeconds(bookSeconds(db, bookId), current)
   const kind = kindOf(book.kind)
@@ -118,6 +149,11 @@ export function buildPlanView(
    * 计划按页展示更贴近用户手里的 PDF；文本书仍按章节折算。
    */
   const paged = kind === 'comic' || /\.pdf$/i.test(book.filePath)
+  // 今日还需读多少页：漫画 / PDF 一章就是一页，文字书按上次排版的每章页数折算
+  const pagesPer = paged ? 1 : pagesPerChapter(db, bookId)
+  const totalPages = pagesPer === null ? null : pagesPer * Math.max(1, pageCount)
+  const todayRemainingPages =
+    totalPages === null ? null : remainingPages(todayRemainingPercent, totalPages)
 
   return {
     bookId,
@@ -125,8 +161,10 @@ export function buildPlanView(
     kind,
     percent: current,
     targetDate: plan.targetDate,
+    todayStartPercent,
     todayTargetPercent,
     todayRemainingPercent,
+    todayRemainingPages,
     secondsPerFullBook: fullBook,
     todayRemainingSeconds: estimateSeconds(fullBook, todayRemainingPercent),
     remainingSeconds: estimateSeconds(fullBook, 1 - current),

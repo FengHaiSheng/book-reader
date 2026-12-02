@@ -182,7 +182,7 @@ export function ComicReader({
         title={book.title}
         percent={percent}
         chapterCount={Math.max(1, total)}
-        totalPages={Math.max(1, total)}
+        chapterPages={1}
       />
 
       <div className="comic" ref={stageRef} onClick={onStageClick}>

@@ -44,7 +44,7 @@ test('定计划后报告页可见，打开书出现细条，改期与移除都�
     await expect(win.locator('.plan-row')).toHaveCount(1)
     await win.locator('.plan-row__title').click()
     await expect(win.locator('.plan-strip')).toBeVisible()
-    await expect(win.locator('.plan-strip')).toContainText('今日目标')
+    await expect(win.locator('.plan-strip')).toContainText('今日还需读')
 
     // 改计划：保存到库，细条仍在
     await win.getByRole('button', { name: '改计划' }).click()

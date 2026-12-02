@@ -5,10 +5,10 @@ import {
   dailyTargetPercent,
   estimateSeconds,
   planStatusOf,
-  targetPositionOf
+  remainingPages
 } from '@shared/reading-plan'
 import type { ReadingPlanView } from '@shared/types'
-import { formatDuration, percentText, planStatusText, positionText } from '../reading/stats'
+import { formatDuration, percentText, planStatusText } from '../reading/stats'
 import { PlanDialog } from '../reading/PlanDialog'
 
 /**
@@ -23,14 +23,15 @@ export function PlanStrip({
   title,
   percent,
   chapterCount,
-  totalPages
+  chapterPages
 }: {
   bookId: string
   title: string
   /** 0–1，当前全书进度 */
   percent: number
   chapterCount: number
-  totalPages: number
+  /** 当前章的排版页数；文字书按「每章页数 × 章节数」估全书页数 */
+  chapterPages: number
 }) {
   const [view, setView] = useState<ReadingPlanView | null>(null)
   const [collapsed, setCollapsed] = useState(false)
@@ -65,7 +66,8 @@ export function PlanStrip({
       return
     }
     const current = Math.max(percent, view.percent)
-    const target = dailyTargetPercent(current, view.targetDate, today)
+    // 目标以今天开始前的进度为基准，读一页不会把它往前推
+    const target = dailyTargetPercent(view.todayStartPercent, view.targetDate, today)
     if (!initializedRef.current) {
       initializedRef.current = true
       notifiedRef.current = current >= target
@@ -90,16 +92,15 @@ export function PlanStrip({
   }
 
   const current = Math.max(percent, view.percent)
-  const target = dailyTargetPercent(current, view.targetDate, today)
+  const target = dailyTargetPercent(view.todayStartPercent, view.targetDate, today)
   const remaining = Math.max(0, target - current)
-  // 主进程已经决定这本书按章还是按页展示（漫画 / PDF 是页），细条沿用同一口径
-  const paged = view.position.kind === 'page'
-  const position = targetPositionOf(
-    target,
-    paged ? 'comic' : 'text',
-    chapterCount,
-    totalPages
-  )
+  // 全书的页数口径：漫画 / PDF 页码固定；文字书按当前排版估，换窗口或字号会跟着变
+  const position = view.position
+  const totalPages =
+    position.kind === 'page'
+      ? position.total
+      : Math.max(1, chapterPages) * Math.max(1, chapterCount)
+  const pagesLeft = remainingPages(remaining, totalPages)
   const remainingSeconds = estimateSeconds(view.secondsPerFullBook, remaining)
   const { status, dayDelta } = planStatusOf({
     current,
@@ -111,14 +112,16 @@ export function PlanStrip({
   return (
     <>
       <div className="plan-strip">
-        <span className="plan-strip__target">今日目标 {positionText(position)}</span>
-        <span className="plan-strip__remain">
-          {remaining <= 0
-            ? '今日已完成'
-            : `还差 ${percentText(remaining)}${
-                remainingSeconds === null ? '' : ` · 约 ${formatDuration(remainingSeconds)}`
-              }`}
+        <span className="plan-strip__target">
+          {remaining <= 0 ? '今日已完成' : `今日还需读 ${pagesLeft} 页`}
         </span>
+        {remaining > 0 && (
+          <span className="plan-strip__remain">
+            {`还差 ${percentText(remaining)}${
+              remainingSeconds === null ? '' : ` · 约 ${formatDuration(remainingSeconds)}`
+            }`}
+          </span>
+        )}
         <span className="plan-strip__spacer" />
         <span className={`plan-tag plan-tag--${status}`}>{planStatusText(status, dayDelta)}</span>
         <button type="button" className="btn" onClick={() => setDialogOpen(true)}>

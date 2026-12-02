@@ -2,12 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { readableError } from '@shared/errors'
 import { addDays, localDay } from '@shared/reading'
 import type { ReadingPlanList, ReadingPlanView } from '@shared/types'
-import {
-  formatDuration,
-  percentText,
-  planStatusText,
-  positionText
-} from './stats'
+import { formatDuration, percentText, planStatusText } from './stats'
 import { PlanDialog } from './PlanDialog'
 
 /**
@@ -181,7 +176,6 @@ function PlanRow({
   onRemove: () => void
 }) {
   const done = plan.status === 'done'
-  const todayDone = todayState(plan)
   return (
     <li className="plan-row">
       <div className="plan-row__head">
@@ -201,8 +195,7 @@ function PlanRow({
       </div>
       <div className="plan-row__meta">
         <span>目标 {plan.targetDate}</span>
-        <span>今日目标 {positionText(plan.position)}</span>
-        <span>{done ? '已完成' : todayDone}</span>
+        <span>{done ? '已完成' : todayState(plan)}</span>
         <span>预计完成 {plan.predictedDate ?? '再读几天可估算'}</span>
         <span>本周 {plan.weekPercent === null ? '—' : percentText(plan.weekPercent)}</span>
       </div>
@@ -210,9 +203,13 @@ function PlanRow({
   )
 }
 
+/** 今日还差多少：优先给页数；文字书还没排过版时退回百分比。 */
 function todayState(plan: ReadingPlanView): string {
   if (plan.todayRemainingPercent <= 0) return '今日已完成'
-  const percent = `还差 ${percentText(plan.todayRemainingPercent)}`
-  if (plan.todayRemainingSeconds === null) return percent
-  return `${percent} · 约 ${formatDuration(plan.todayRemainingSeconds)}`
+  const needed =
+    plan.todayRemainingPages === null
+      ? `还差 ${percentText(plan.todayRemainingPercent)}`
+      : `还需读 ${plan.todayRemainingPages} 页`
+  if (plan.todayRemainingSeconds === null) return `今日${needed}`
+  return `今日${needed} · 约 ${formatDuration(plan.todayRemainingSeconds)}`
 }
