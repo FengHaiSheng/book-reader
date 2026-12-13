@@ -368,6 +368,17 @@ test('点正文里的一句话即设为当前进度，并高亮那一句', async
   await openFirstBook(win)
   await waitForChapterLoaded(win)
 
+  // 悬停先给浅色提示：点之前就能看出这一句可以点
+  await win.frameLocator('iframe.reader__view').locator('p').first().hover()
+  await expect
+    .poll(() =>
+      win.evaluate(() => {
+        const frame = document.querySelector('iframe.reader__view') as HTMLIFrameElement
+        return Boolean((frame.contentWindow as any)?.CSS?.highlights?.has('hover-sentence'))
+      })
+    )
+    .toBe(true)
+
   // 点第二段里的一句话：不选中、不加书签，只是点一下
   await win
     .frameLocator('iframe.reader__view')

@@ -25,5 +25,10 @@ describe('buildReaderCss', () => {
     expect(css).toContain('::highlight(read-aloud)')
     expect(css).toContain('::highlight(last-read)')
   })
+
+  it('悬停提示单独一套注册名，与停下时的痕迹互不覆盖', () => {
+    const css = buildReaderCss(layout, DEFAULT_PREFS)
+    expect(css).toContain('::highlight(hover-sentence)')
+  })
 })
 

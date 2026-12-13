@@ -1,6 +1,7 @@
 import {
   CITATION_FLASH_NAME,
   HIGHLIGHT_COLORS,
+  HOVER_SENTENCE_NAME,
   LAST_READ_NAME,
   READ_ALOUD_NAME,
   highlightRegistryName,
@@ -99,6 +100,21 @@ export function paintLastRead(win: Window, range: Range): void {
 
 export function clearLastRead(win: Window): void {
   apiOf(win)?.registry.delete(LAST_READ_NAME)
+}
+
+/**
+ * 悬停到某一句上：给一个浅色底，告诉用户「点这里可以把进度设到这一句」。
+ *
+ * 与「上次读到」用两套注册名：悬停随时来去，不能把停下时的痕迹一起抹掉。
+ */
+export function paintHoverSentence(win: Window, range: Range): void {
+  const api = apiOf(win)
+  if (!api) return
+  api.registry.set(HOVER_SENTENCE_NAME, new api.Ctor(range))
+}
+
+export function clearHoverSentence(win: Window): void {
+  apiOf(win)?.registry.delete(HOVER_SENTENCE_NAME)
 }
 
 /**

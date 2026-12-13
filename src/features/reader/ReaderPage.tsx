@@ -25,10 +25,12 @@ import { classifyLink } from './links'
 import { anchorOf, rangeFromPointCfi, rangeFromSpan, spanFromSelection } from './cfi'
 import {
   clearHighlights,
+  clearHoverSentence,
   clearLastRead,
   flashRange,
   highlightAt,
   paintHighlights,
+  paintHoverSentence,
   paintLastRead,
   supportsHighlights
 } from './highlights'
@@ -1637,11 +1639,22 @@ export function ReaderPage({
     const iframe = iframeRef.current
     const stage = stageRef.current
     if (!doc || !iframe || !stage) return
+    const win = iframe.contentWindow
+    if (!win) return
 
     /** 按下鼠标时是否已经有选区：拖选、双击选词结束也会冒出 click，不能拿来设位置 */
     let selecting = false
     const onMouseDown = (): void => {
       selecting = doc.getSelection()?.isCollapsed === false
+    }
+
+    /** 本章断句结果按文档缓存：悬停与点击都复用，不每动一下鼠标就拍平整章 */
+    const segmentsOf = (): ReturnType<typeof speechSegments> => {
+      const cached = speechCacheRef.current
+      if (cached?.doc === doc) return cached.segments
+      const segments = speechSegments(doc)
+      speechCacheRef.current = { doc, segments }
+      return segments
     }
 
     const onClick = (event: MouseEvent): void => {
@@ -1661,13 +1674,7 @@ export function ReaderPage({
         // 点正文空白（body / html 本身）不是一句话，不拿它改进度
         const blank = event.target === doc.body || event.target === doc.documentElement
         if (blank || speechStatus !== 'idle') return
-        const cached = speechCacheRef.current
-        const segments =
-          cached?.doc === doc ? cached.segments : ((speechCacheRef.current = {
-            doc,
-            segments: speechSegments(doc)
-          }).segments)
-        const segment = sentenceAtPoint(segments, caret)
+        const segment = sentenceAtPoint(segmentsOf(), caret)
         if (segment) setPositionAt(segment.range)
         return
       }
@@ -1687,11 +1694,93 @@ export function ReaderPage({
       })
     }
 
+    /** 指针停在那一句上：只有句号变化时才重画注册表，不跟着每次 mousemove 抖 */
+    let hoverIndex = -1
+    let hoverFrame = 0
+    let hoverPoint: { x: number; y: number } | null = null
+
+    /** 能点时给 pointer，离开就恢复书自己的光标 */
+    const setPointer = (on: boolean): void => {
+      if (on) doc.documentElement.style.cursor = 'pointer'
+      else if (doc.documentElement.style.cursor === 'pointer') {
+        doc.documentElement.style.removeProperty('cursor')
+      }
+    }
+
+    const clearHover = (): void => {
+      if (hoverIndex === -1) return
+      hoverIndex = -1
+      clearHoverSentence(win)
+      setPointer(false)
+    }
+
+    /**
+     * 悬停到某一句上时铺一层浅色，告诉用户「点这一句就能把进度设到这里」。
+     *
+     * 选字、朗读进行时不给提示：这两种状态下点击本来就不改位置，画出来反而是骗人。
+     */
+    const paintHover = (): void => {
+      hoverFrame = 0
+      if (hoverPoint === null) return
+      if (selecting || speechStatus !== 'idle' || doc.getSelection()?.isCollapsed === false) {
+        clearHover()
+        return
+      }
+      const caret = doc.caretRangeFromPoint(hoverPoint.x, hoverPoint.y)
+      if (!caret || highlightAt(doc, highlights, caret.startContainer, caret.startOffset)) {
+        clearHover()
+        return
+      }
+      const segments = segmentsOf()
+      const segment = sentenceAtPoint(segments, caret)
+      const index = segment ? segments.indexOf(segment) : -1
+      if (!segment || index === hoverIndex) return
+      hoverIndex = index
+      paintHoverSentence(win, segment.range)
+      setPointer(true)
+    }
+
+    const onMouseMove = (event: MouseEvent): void => {
+      const node = event.target as { closest?: (selector: string) => Element | null } | null
+      const link = node?.closest?.('a[href]')
+      // 链接是导航，点了不会改位置；页边空白也不是句子
+      if (link || event.target === doc.body || event.target === doc.documentElement) {
+        hoverPoint = null
+        clearHover()
+        return
+      }
+      hoverPoint = { x: event.clientX, y: event.clientY }
+      if (hoverFrame === 0) hoverFrame = win.requestAnimationFrame(paintHover)
+    }
+
+    const onMouseLeave = (): void => {
+      hoverPoint = null
+      if (hoverFrame !== 0) {
+        win.cancelAnimationFrame(hoverFrame)
+        hoverFrame = 0
+      }
+      clearHover()
+    }
+
+    /** 指针离开 iframe 时 relatedTarget 为 null：两种离开路径都要收掉提示 */
+    const onMouseOut = (event: MouseEvent): void => {
+      if (event.relatedTarget === null) onMouseLeave()
+    }
+
     doc.addEventListener('mousedown', onMouseDown)
     doc.addEventListener('click', onClick)
+    doc.addEventListener('mousemove', onMouseMove)
+    doc.addEventListener('mouseout', onMouseOut)
+    iframe.addEventListener('mouseleave', onMouseLeave)
     return () => {
       doc.removeEventListener('mousedown', onMouseDown)
       doc.removeEventListener('click', onClick)
+      doc.removeEventListener('mousemove', onMouseMove)
+      doc.removeEventListener('mouseout', onMouseOut)
+      iframe.removeEventListener('mouseleave', onMouseLeave)
+      if (hoverFrame !== 0) win.cancelAnimationFrame(hoverFrame)
+      clearHover()
+      setPointer(false)
     }
   }, [docVersion, highlights, speechStatus, setPositionAt])
 

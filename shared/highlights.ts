@@ -60,6 +60,14 @@ export const READ_ALOUD_NAME = 'read-aloud'
  */
 export const LAST_READ_NAME = 'last-read'
 
+/**
+ * 鼠标悬停时提示「这一句可以点」的注册名。
+ *
+ * 只跟着指针走、离开就清掉；与「上次读到」分开注册，两者可以同时存在
+ * （正好悬停在停下那一句上时），也不会互相清掉。
+ */
+export const HOVER_SENTENCE_NAME = 'hover-sentence'
+
 export function isHighlightColor(value: unknown): value is HighlightColor {
   return typeof value === 'string' && (HIGHLIGHT_COLORS as readonly string[]).includes(value)
 }

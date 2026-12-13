@@ -2,6 +2,7 @@ import type { ReadingPrefs } from '@shared/types'
 import {
   CITATION_FLASH_NAME,
   HIGHLIGHT_COLORS,
+  HOVER_SENTENCE_NAME,
   LAST_READ_NAME,
   READ_ALOUD_NAME,
   highlightRegistryName
@@ -91,6 +92,22 @@ function lastReadRule(theme: ReadingPrefs['theme']): string {
 }`
 }
 
+/**
+ * 悬停提示。用主题强调色的低透明度，既像纸张上的一层薄晕，又明显区别于四色标注；
+ * 不下划线，避免与「上次读到」的点线混在一起。
+ */
+const HOVER_SENTENCE_TINT: Record<ReadingPrefs['theme'], string> = {
+  light: 'color-mix(in srgb, #b4462f 10%, transparent)',
+  dark: 'color-mix(in srgb, #d9836a 16%, transparent)'
+}
+
+function hoverSentenceRule(theme: ReadingPrefs['theme']): string {
+  return `::highlight(${HOVER_SENTENCE_NAME}) {
+  background-color: ${HOVER_SENTENCE_TINT[theme]};
+  color: inherit;
+}`
+}
+
 export function readerFontStack(font: ReadingPrefs['font']): string {
   return font === 'serif' ? SERIF : SANS
 }
@@ -157,5 +174,6 @@ a {
 ${highlightRules(prefs.theme)}
 ${citationFlashRule(prefs.theme)}
 ${readAloudRule(prefs.theme)}
-${lastReadRule(prefs.theme)}`
+${lastReadRule(prefs.theme)}
+${hoverSentenceRule(prefs.theme)}`
 }
