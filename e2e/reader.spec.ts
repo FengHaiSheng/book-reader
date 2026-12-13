@@ -375,8 +375,6 @@ test('点正文里的一句话即设为当前进度，并高亮那一句', async
     .filter({ hasText: '他把手插进外套口袋' })
     .click()
 
-  await expect(win.getByText('已把阅读进度设到这句话。')).toBeVisible()
-
   // 留痕的是点到的那一句，而不是整段或页首
   await expect
     .poll(() =>

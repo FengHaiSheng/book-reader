@@ -76,9 +76,6 @@ const BOOKMARK_DUPLICATE = '这一页已经有书签了。'
 const BOOKMARK_ADDED = '已加书签。'
 const BOOKMARK_REMOVED = '已取消这条书签。'
 
-/** 手动点句设位置后的一行确认：让用户知道进度真的动了，不是只闪一下 */
-const POSITION_SET = '已把阅读进度设到这句话。'
-
 /** 计时心跳：5 秒累一次，纯内存，不发 IPC */
 const TICK_MS = 5000
 /** 上报间隔：每分钟把攒下的整秒数写一次库 */
@@ -206,8 +203,6 @@ export function ReaderPage({
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([])
   /** 加 / 删 / 跳书签的一行提示，与引用提示同寿命（6 秒后自己收掉） */
   const [bookmarkNote, setBookmarkNote] = useState<string | null>(null)
-  /** 手动点句设位置后的一行确认 */
-  const [positionNote, setPositionNote] = useState<string | null>(null)
   /** 点句定位时复用本章断句结果：同一份文档不重复拍平整章 */
   const speechCacheRef = useRef<{ doc: Document; segments: ReturnType<typeof speechSegments> } | null>(
     null
@@ -428,12 +423,6 @@ export function ReaderPage({
     const timer = window.setTimeout(() => setSpeechNote(null), 6000)
     return () => window.clearTimeout(timer)
   }, [speechNote])
-
-  useEffect(() => {
-    if (!positionNote) return
-    const timer = window.setTimeout(() => setPositionNote(null), 4000)
-    return () => window.clearTimeout(timer)
-  }, [positionNote])
 
   /**
    * 顶栏的朗读开关。
@@ -1637,7 +1626,6 @@ export function ReaderPage({
       })
 
       void settleRef.current({ chapterId: chapter.id, cfi, percent })
-      setPositionNote(POSITION_SET)
     },
     [book, chapter, chapterIndex, readable.length]
   )
@@ -2376,11 +2364,6 @@ export function ReaderPage({
       {speechNote && (
         <p className="reader__degrade" role="status">
           {speechNote}
-        </p>
-      )}
-      {positionNote && (
-        <p className="reader__degrade" role="status">
-          {positionNote}
         </p>
       )}
       {readAloud.error && (
