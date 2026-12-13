@@ -52,6 +52,14 @@ export const CITATION_FLASH_NAME = 'cite-flash'
  */
 export const READ_ALOUD_NAME = 'read-aloud'
 
+/**
+ * 朗读停下后留在纸上的「上次读到」痕迹。
+ *
+ * 与 `READ_ALOUD_NAME` 分开注册：正在读的那一句要醒目，停下后的痕迹要退到背景里，
+ * 两者同时只存在一个，样式却必须能各自调。
+ */
+export const LAST_READ_NAME = 'last-read'
+
 export function isHighlightColor(value: unknown): value is HighlightColor {
   return typeof value === 'string' && (HIGHLIGHT_COLORS as readonly string[]).includes(value)
 }

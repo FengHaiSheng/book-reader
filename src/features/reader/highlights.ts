@@ -1,6 +1,7 @@
 import {
   CITATION_FLASH_NAME,
   HIGHLIGHT_COLORS,
+  LAST_READ_NAME,
   READ_ALOUD_NAME,
   highlightRegistryName,
   type HighlightColor
@@ -81,6 +82,23 @@ export function paintReadAloud(win: Window, range: Range): void {
 
 export function clearReadAloud(win: Window): void {
   apiOf(win)?.registry.delete(READ_ALOUD_NAME)
+}
+
+/**
+ * 朗读停下后把最后一句留在纸上。
+ *
+ * 停止、手动翻页、跳章都会收掉「正在读」的高亮，如果连痕迹一起抹掉，
+ * 用户就再也看不出刚才停在哪。这里换成注册名不同、样式更淡的一层，
+ * 与四色标注、正在朗读的句子互不干扰。
+ */
+export function paintLastRead(win: Window, range: Range): void {
+  const api = apiOf(win)
+  if (!api) return
+  api.registry.set(LAST_READ_NAME, new api.Ctor(range))
+}
+
+export function clearLastRead(win: Window): void {
+  apiOf(win)?.registry.delete(LAST_READ_NAME)
 }
 
 /**

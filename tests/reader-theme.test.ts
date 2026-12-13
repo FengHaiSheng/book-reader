@@ -19,5 +19,11 @@ describe('buildReaderCss', () => {
     expect(css).toContain('font-size: inherit !important')
     expect(css).toContain('p, li, blockquote, dd, dt, td, th, pre, code, div, span, a, em, i, b, strong')
   })
+
+  it('朗读的「正在读」与「上次读到」是两套注册名，停下后痕迹仍在', () => {
+    const css = buildReaderCss(layout, DEFAULT_PREFS)
+    expect(css).toContain('::highlight(read-aloud)')
+    expect(css).toContain('::highlight(last-read)')
+  })
 })
 

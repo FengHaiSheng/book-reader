@@ -104,6 +104,21 @@ test('朗读：从当前页开始、标出正在读的句子，并记住声音�
   await win.getByRole('button', { name: '停止' }).click()
   await expect(win.getByRole('button', { name: '朗读' })).toBeVisible()
 
+  // 停下后痕迹不跟着消失：最后一句换成「上次读到」的注册名留在纸上
+  await expect
+    .poll(() =>
+      win.evaluate(() => {
+        const frame = document.querySelector('iframe.reader__view') as HTMLIFrameElement
+        const css = (frame.contentWindow as any)?.CSS
+        return Boolean(css?.highlights?.has('last-read'))
+      })
+    )
+    .toBe(true)
+
+  // 离开那一页后，顶栏给出可点击的回位入口
+  await win.getByRole('button', { name: '下一页' }).click()
+  await expect(win.getByRole('button', { name: /上次读到/ })).toBeVisible()
+
   // 声音面板里的选择落到偏好里，下次打开还是它
   await win.getByRole('button', { name: '声音' }).click()
   await win.locator('#tts-voice').selectOption('test-voice')

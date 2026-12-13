@@ -608,6 +608,23 @@ html[data-theme='dark'] .seg__b.is-on {
   white-space: nowrap;
 }
 
+/* 「上次读到」：顶栏左侧的回位入口。平时像一条静态说明，悬停才露出按钮边界 */
+.reader__last {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-muted);
+  background: transparent;
+  border-color: transparent;
+}
+
+.reader__last:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--paper-raised);
+  border-color: var(--line);
+}
+
 .reader__body {
   flex: 1;
   display: flex;

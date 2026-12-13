@@ -22,8 +22,16 @@ import {
 import { ChapterPaginator } from './paginator'
 import { buildReaderCss } from './theme'
 import { classifyLink } from './links'
-import { anchorOf, rangeFromSpan, spanFromSelection } from './cfi'
-import { clearHighlights, highlightAt, paintHighlights, supportsHighlights } from './highlights'
+import { anchorOf, rangeFromPointCfi, rangeFromSpan, spanFromSelection } from './cfi'
+import {
+  clearHighlights,
+  clearLastRead,
+  flashRange,
+  highlightAt,
+  paintHighlights,
+  paintLastRead,
+  supportsHighlights
+} from './highlights'
 import { HighlightPopover, POPOVER_MAX_HEIGHT } from './HighlightPopover'
 import { SelectionToolbar, type SelectionState } from './SelectionToolbar'
 import { FindBar } from './FindBar'
@@ -71,6 +79,20 @@ const BOOKMARK_REMOVED = '已取消这条书签。'
 const TICK_MS = 5000
 /** 上报间隔：每分钟把攒下的整秒数写一次库 */
 const REPORT_MS = 60_000
+
+/**
+ * 朗读停下的那一句。
+ *
+ * 只活在当前这次阅读会话里：`chapterId` + `cfi` 用来跨章回去，`page` 用来在顶栏
+ * 说明「上次读到第几页」，`excerpt` 只是悬停时给人看的原文。
+ */
+type LastRead = {
+  chapterId: number
+  chapterIndex: number
+  cfi: string
+  page: number
+  excerpt: string
+}
 
 /**
  * 章节文档的 base：`epub://<bookId>/<本章所在目录>/`。
@@ -221,6 +243,14 @@ export function ReaderPage({
   const speechChapterRef = useRef(chapterIndex)
   /** 朗读最近读到的那一句：章节 + 句首 CFI，离开后据此续读 */
   const lastSentenceRef = useRef<{ chapterId: number; cfi: string } | null>(null)
+  /**
+   * 最近一次朗读停下的那一句。与 `lastSentenceRef` 记的是同一处，
+   * 但带上页码与原文，供顶栏「上次读到」与纸上的留痕使用。
+   */
+  const [lastRead, setLastRead] = useState<LastRead | null>(null)
+  const lastReadRef = useRef<LastRead | null>(null)
+  /** 回位后的闪烁计时器：换章或再次回位时先取消上一次 */
+  const flashCancelRef = useRef<(() => void) | null>(null)
   /** 续读每次进阅读器只试一次，不能每换一章都重新开一次朗读 */
   const resumeTriedRef = useRef(false)
   /** 续读的章节与打开时的章节不一致：先切章，等新文档载入再从这里开始读 */
@@ -230,6 +260,8 @@ export function ReaderPage({
     resumeTriedRef.current = false
     autoResumeCfiRef.current = null
     lastSentenceRef.current = null
+    lastReadRef.current = null
+    setLastRead(null)
   }, [bookId])
 
   /**
@@ -330,9 +362,20 @@ export function ReaderPage({
       markActivity()
     },
     onSentence: (range) => {
-      const cfi = paginatorRef.current?.cfiAt(range)
-      if (!book || !chapter || !cfi) return
+      const paginator = paginatorRef.current
+      const cfi = paginator?.cfiAt(range)
+      if (!book || !chapter || !cfi || !paginator) return
       lastSentenceRef.current = { chapterId: chapter.id, cfi }
+      // 记下页码与原文：朗读停下后顶栏可以说明「上次读到第几页」，也能一键回去
+      const next: LastRead = {
+        chapterId: chapter.id,
+        chapterIndex,
+        cfi,
+        page: paginator.page + 1,
+        excerpt: range.toString().replace(/\s+/gu, ' ').trim().slice(0, 32)
+      }
+      lastReadRef.current = next
+      setLastRead(next)
       saveSpeechResume(book.id, { chapterId: chapter.id, cfi, active: true })
     },
     onChapterEnd: () => {
@@ -376,6 +419,28 @@ export function ReaderPage({
     return () => window.clearTimeout(timer)
   }, [speechNote])
 
+  /**
+   * 顶栏的朗读开关。
+   *
+   * 正停在「上次读到」那一页时，从那一句接着读，而不是把整页从页首重念一遍；
+   * 其余页面仍按页首开始，与原来的行为一致。
+   */
+  const toggleSpeech = (): void => {
+    if (speechStatus !== 'idle') {
+      readAloud.toggle()
+      return
+    }
+    const last = lastReadRef.current
+    const paginator = paginatorRef.current
+    if (last && paginator && chapter && last.chapterId === chapter.id) {
+      if (paginator.pageOfCfi(last.cfi) === paginator.page) {
+        readAloud.start(last.cfi)
+        return
+      }
+    }
+    readAloud.toggle()
+  }
+
   // ⑥ 取本章标注。换章、换书都要重取，翻页不用——标注是章级的
   useEffect(() => {
     if (!book || !chapter || isComic) {
@@ -409,6 +474,32 @@ export function ReaderPage({
     paintHighlights(win, doc, highlights)
     return () => clearHighlights(win)
   }, [highlights, docVersion])
+
+  /**
+   * ⑦.5 朗读停下后，把最后一句留在纸上。
+   *
+   * 停止 / 手动翻页 / 跳章都会清掉「正在读」的高亮，如果连痕迹一起清，
+   * 用户就再也看不出刚才停在哪。这里换成更淡的一层；正在读或暂停时不画，
+   * 因为当前句自己就有高亮，两层叠在一起只会糊成一片。
+   */
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow
+    const doc = iframeRef.current?.contentDocument
+    if (!win || !doc) return
+    const last = lastReadRef.current
+    if (speechStatus !== 'idle' || !last || !chapter || last.chapterId !== chapter.id) {
+      clearLastRead(win)
+      return
+    }
+    const range = rangeFromPointCfi(doc, last.cfi)
+    if (range) paintLastRead(win, range)
+    else clearLastRead(win)
+    return () => {
+      clearLastRead(win)
+      flashCancelRef.current?.()
+      flashCancelRef.current = null
+    }
+  }, [speechStatus, docVersion, chapter])
 
   // ① 开书：书名、目录、上次读到哪里，一次拿齐
   useEffect(() => {
@@ -725,6 +816,64 @@ export function ReaderPage({
     if (!paginator || !paginator.goToCfi(target.cfi)) return
     syncPageFromPaginator()
   }, [chapterIndex, readable, setWanderFlag, syncPageFromPaginator])
+
+  /** 回位后把那一句闪一下：目标可能停在一页中间，只翻页还不够醒目 */
+  const flashLastRead = useCallback((): void => {
+    const last = lastReadRef.current
+    const win = iframeRef.current?.contentWindow
+    const doc = iframeRef.current?.contentDocument
+    if (!last || !win || !doc) return
+    const range = rangeFromPointCfi(doc, last.cfi)
+    if (!range) return
+    flashCancelRef.current?.()
+    flashCancelRef.current = flashRange(win, range, 2400)
+  }, [])
+
+  /**
+   * 回到上次朗读停下的那一句。
+   *
+   * 与目录 / 书签这类显式跳转同一套闸门：同章近处直接翻页；远处或跨章先跳过去、
+   * 进度不跟（顶栏仍可「回到阅读位置」）。章节找不到时如实说，不静默失败。
+   */
+  const returnToLastRead = useCallback((): void => {
+    const last = lastReadRef.current
+    if (!last) return
+    const index = readable.findIndex((item) => item.id === last.chapterId)
+    if (index < 0) {
+      setSpeechNote('上次朗读的那一章已经不在书里了。')
+      return
+    }
+    const paginator = paginatorRef.current
+    guardedJump({
+      targetIndex: index,
+      targetPage: index === chapterIndex && paginator ? paginator.pageOfCfi(last.cfi) : null,
+      run: () => {
+        markActivity()
+        stopSpeech()
+        setActive(null)
+        setSelection(null)
+        if (index !== chapterIndex) {
+          pendingRef.current = { cfi: last.cfi }
+          setChapterIndex(index)
+          return
+        }
+        if (!paginatorRef.current?.goToCfi(last.cfi)) {
+          setSpeechNote('没能在这章正文里定位到上次读到的位置。')
+          return
+        }
+        syncPageFromPaginator()
+        flashLastRead()
+      }
+    })
+  }, [
+    readable,
+    chapterIndex,
+    guardedJump,
+    markActivity,
+    stopSpeech,
+    syncPageFromPaginator,
+    flashLastRead
+  ])
 
   /**
    * 当前位置是否仍远离锚点。
@@ -1769,6 +1918,12 @@ export function ReaderPage({
       // 不能被翻页抢走；这里不用 instanceof，跨 realm 的事件对象 instanceof 恒为 false
       const target = event.target as { closest?: (selector: string) => Element | null } | null
       if (target?.closest?.('input, textarea, select')) return
+      // Shift+B 回到上次朗读停下的那一句；专注模式下顶栏收起了，这是唯一的回位入口
+      if (event.key === 'B' && event.shiftKey) {
+        event.preventDefault()
+        returnToLastRead()
+        return
+      }
       if (event.key === 'ArrowRight' || event.key === 'PageDown') {
         event.preventDefault()
         turn(1)
@@ -1798,6 +1953,21 @@ export function ReaderPage({
   }, [docVersion])
 
   const barPad = readerBarPadLeft(shellSidebarWidth)
+
+  /** 当前是否正停在「上次读到」那一页：在那一页时，纸上的痕迹本身就够用了 */
+  const atLastRead =
+    lastRead !== null &&
+    chapter !== null &&
+    lastRead.chapterId === chapter.id &&
+    lastRead.page === page
+
+  /** 顶栏上的位置说明；跨章时带章号，免得把「第 3 页」读成当前章的第 3 页 */
+  const lastReadWhere =
+    lastRead === null
+      ? ''
+      : chapter !== null && lastRead.chapterId === chapter.id
+        ? `第 ${lastRead.page} 页`
+        : `第 ${lastRead.chapterIndex + 1} 章 · 第 ${lastRead.page} 页`
 
   // ── 专注模式 ─────────────────────────────────────────────────────────
 
@@ -1957,6 +2127,16 @@ export function ReaderPage({
         <span className="reader__chapter reader__chapter--sr">
           {readable[chapterIndex]?.title ?? ''}
         </span>
+        {lastRead && speechStatus === 'idle' && !atLastRead && (
+          <button
+            type="button"
+            className="btn reader__last"
+            title={`上次读到 · ${lastReadWhere}「${lastRead.excerpt}」（Shift+B 可随时回来）`}
+            onClick={returnToLastRead}
+          >
+            上次读到 · {lastReadWhere}
+          </button>
+        )}
         <span className="reader__spacer" />
         {wander && (
           <button
@@ -1985,7 +2165,7 @@ export function ReaderPage({
               aria-pressed={speechStatus !== 'idle'}
               onClick={() => {
                 setSpeechNote(null)
-                readAloud.toggle()
+                toggleSpeech()
               }}
             >
               {speechStatus === 'speaking'

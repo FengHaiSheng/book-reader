@@ -2,6 +2,7 @@ import type { ReadingPrefs } from '@shared/types'
 import {
   CITATION_FLASH_NAME,
   HIGHLIGHT_COLORS,
+  LAST_READ_NAME,
   READ_ALOUD_NAME,
   highlightRegistryName
 } from '@shared/highlights'
@@ -71,6 +72,25 @@ function readAloudRule(theme: ReadingPrefs['theme']): string {
 }`
 }
 
+/**
+ * 朗读停下后留下的「上次读到」。
+ *
+ * 比正在读的句子再淡一档，用点线代替实线：它不是正在发生的事，
+ * 只是一个可以回去的坐标，不该比正文更抢眼。
+ */
+const LAST_READ_BG: Record<ReadingPrefs['theme'], string> = {
+  light: '#efe7d8',
+  dark: '#34302a'
+}
+
+function lastReadRule(theme: ReadingPrefs['theme']): string {
+  return `::highlight(${LAST_READ_NAME}) {
+  background-color: ${LAST_READ_BG[theme]};
+  color: inherit;
+  text-decoration: underline dotted;
+}`
+}
+
 export function readerFontStack(font: ReadingPrefs['font']): string {
   return font === 'serif' ? SERIF : SANS
 }
@@ -136,5 +156,6 @@ a {
 }
 ${highlightRules(prefs.theme)}
 ${citationFlashRule(prefs.theme)}
-${readAloudRule(prefs.theme)}`
+${readAloudRule(prefs.theme)}
+${lastReadRule(prefs.theme)}`
 }
