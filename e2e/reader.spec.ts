@@ -352,6 +352,54 @@ test('书内脚本一律不执行，书内图片与样式照常生效', async ()
   await app.close()
 })
 
+test('点正文里的一句话即设为当前进度，并高亮那一句', async () => {
+  const userDataDir = mkdtempSync(join(tmpdir(), 'book-read-pick-position-'))
+  const epubPath = join(userDataDir, 'novel.epub')
+  await writeEpub(epubPath, novelFiles())
+
+  const app = await launchAppWithUserData(userDataDir)
+  const win = await app.firstWindow()
+  const imported = await win.evaluate(
+    (file) => (window as any).api.library.importPath(file),
+    epubPath
+  )
+  const bookId = imported.bookId as string
+  await win.reload()
+  await openFirstBook(win)
+  await waitForChapterLoaded(win)
+
+  // 点第二段里的一句话：不选中、不加书签，只是点一下
+  await win
+    .frameLocator('iframe.reader__view')
+    .locator('p')
+    .filter({ hasText: '他把手插进外套口袋' })
+    .click()
+
+  await expect(win.getByText('已把阅读进度设到这句话。')).toBeVisible()
+
+  // 留痕的是点到的那一句，而不是整段或页首
+  await expect
+    .poll(() =>
+      win.evaluate(() => {
+        const frame = document.querySelector('iframe.reader__view') as HTMLIFrameElement
+        const highlight = (frame.contentWindow as any)?.CSS?.highlights?.get('last-read')
+        const range = highlight ? ([...highlight] as Range[])[0] : null
+        return range?.toString() ?? ''
+      })
+    )
+    .toContain('他把手插进外套口袋')
+
+  // 进度与锚点真的写进去了，不只是闪一下
+  await expect
+    .poll(async () => {
+      const state = await win.evaluate((id) => (window as any).api.reading.anchorGet(id), bookId)
+      return Boolean(state.anchor?.cfi)
+    })
+    .toBe(true)
+
+  await app.close()
+})
+
 test('窗口变窄时排版降级，界面明说而不是静默处理', async () => {
   const userDataDir = mkdtempSync(join(tmpdir(), 'book-read-degrade-'))
   const epubPath = join(userDataDir, 'long.epub')

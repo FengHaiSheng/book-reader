@@ -44,6 +44,7 @@ import { FocusSetup } from './FocusSetup'
 import { SpeechPanel } from './SpeechPanel'
 import { useReadAloud } from './useReadAloud'
 import { loadSpeechResume, saveSpeechResume } from './speech-resume'
+import { sentenceAtPoint, speechSegments } from './speech'
 import { ComicReader } from './ComicReader'
 import { PlanStrip } from './PlanStrip'
 import { readerBarPadLeft } from './chrome'
@@ -74,6 +75,9 @@ const BOOKMARK_NO_CHAPTER = '这条书签对应的章节现在不在书里了，
 const BOOKMARK_DUPLICATE = '这一页已经有书签了。'
 const BOOKMARK_ADDED = '已加书签。'
 const BOOKMARK_REMOVED = '已取消这条书签。'
+
+/** 手动点句设位置后的一行确认：让用户知道进度真的动了，不是只闪一下 */
+const POSITION_SET = '已把阅读进度设到这句话。'
 
 /** 计时心跳：5 秒累一次，纯内存，不发 IPC */
 const TICK_MS = 5000
@@ -202,6 +206,12 @@ export function ReaderPage({
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([])
   /** 加 / 删 / 跳书签的一行提示，与引用提示同寿命（6 秒后自己收掉） */
   const [bookmarkNote, setBookmarkNote] = useState<string | null>(null)
+  /** 手动点句设位置后的一行确认 */
+  const [positionNote, setPositionNote] = useState<string | null>(null)
+  /** 点句定位时复用本章断句结果：同一份文档不重复拍平整章 */
+  const speechCacheRef = useRef<{ doc: Document; segments: ReturnType<typeof speechSegments> } | null>(
+    null
+  )
   /** 当前页页首的 CFI：用来判断「这一页是不是已经有书签」，按钮文案跟着它变 */
   const [pageCfi, setPageCfi] = useState<string | null>(null)
   /** 朗读面板是否开着。语音与语速都落在同一条 ReadingPrefs 上 */
@@ -418,6 +428,12 @@ export function ReaderPage({
     const timer = window.setTimeout(() => setSpeechNote(null), 6000)
     return () => window.clearTimeout(timer)
   }, [speechNote])
+
+  useEffect(() => {
+    if (!positionNote) return
+    const timer = window.setTimeout(() => setPositionNote(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [positionNote])
 
   /**
    * 顶栏的朗读开关。
@@ -1582,16 +1598,69 @@ export function ReaderPage({
     return () => doc.removeEventListener('selectionchange', onSelectionChange)
   }, [docVersion, chapter, chapterIndex])
 
-  // ⑨ 点已有高亮。链接优先于标注：点链接是导航，不该被批注浮层抢走
+  /**
+   * 把点击到的那句话设为当前进度。
+   *
+   * 这是用户显式的「我读到这里了」，与读满 30 秒的自动结算不同：立刻写进度与锚点、
+   * 退出「随便看看」，并把这句话留成「上次读到」的痕迹。进度仍按页折算，
+   * 与翻页、书签、阅读计划共用同一个公式，不另造一套百分比。
+   */
+  const setPositionAt = useCallback(
+    (range: Range): void => {
+      const paginator = paginatorRef.current
+      if (!book || !chapter || !paginator) return
+      const win = range.startContainer.ownerDocument?.defaultView
+      const cfi = paginator.cfiAt(range)
+      const page = paginator.page + 1
+      const excerpt = range.toString().replace(/\s+/gu, ' ').trim().slice(0, 32)
+      const percent = bookPercent(chapterIndex, paginator.chapterFraction(), readable.length)
+
+      const next: LastRead = { chapterId: chapter.id, chapterIndex, cfi, page, excerpt }
+      lastReadRef.current = next
+      lastSentenceRef.current = { chapterId: chapter.id, cfi }
+      positionRef.current = { chapterId: chapter.id, cfi, percent }
+      setLastRead(next)
+
+      // 立刻画痕迹并闪一下：不必等换章或停止朗读时再由 effect 补画
+      if (win) {
+        paintLastRead(win, range)
+        flashCancelRef.current?.()
+        flashCancelRef.current = flashRange(win, range, 1600)
+      }
+
+      // 续读位置跟着走：下次「继续阅读」或点朗读时从这里开始，保留原有的是否自动续读
+      const resume = loadSpeechResume(book.id)
+      saveSpeechResume(book.id, {
+        chapterId: chapter.id,
+        cfi,
+        active: resume?.active === true
+      })
+
+      void settleRef.current({ chapterId: chapter.id, cfi, percent })
+      setPositionNote(POSITION_SET)
+    },
+    [book, chapter, chapterIndex, readable.length]
+  )
+
+  // ⑨ 点正文：命中已有高亮就开浮层，否则把点到的那一句设为当前进度。
+  // 链接优先于两者：点链接是导航，不该被批注浮层或定位抢走
   useEffect(() => {
     const doc = iframeRef.current?.contentDocument
     const iframe = iframeRef.current
     const stage = stageRef.current
     if (!doc || !iframe || !stage) return
 
+    /** 按下鼠标时是否已经有选区：拖选、双击选词结束也会冒出 click，不能拿来设位置 */
+    let selecting = false
+    const onMouseDown = (): void => {
+      selecting = doc.getSelection()?.isCollapsed === false
+    }
+
     const onClick = (event: MouseEvent): void => {
       const node = event.target as { closest?: (selector: string) => Element | null } | null
       if (node?.closest?.('a[href]')) return
+      // 正在选字：这一下是划词，不是定位
+      if (selecting || doc.getSelection()?.isCollapsed === false) return
 
       const caret = doc.caretRangeFromPoint(event.clientX, event.clientY)
       if (!caret) {
@@ -1601,6 +1670,17 @@ export function ReaderPage({
       const hit = highlightAt(doc, highlights, caret.startContainer, caret.startOffset)
       if (!hit) {
         setActive(null)
+        // 点正文空白（body / html 本身）不是一句话，不拿它改进度
+        const blank = event.target === doc.body || event.target === doc.documentElement
+        if (blank || speechStatus !== 'idle') return
+        const cached = speechCacheRef.current
+        const segments =
+          cached?.doc === doc ? cached.segments : ((speechCacheRef.current = {
+            doc,
+            segments: speechSegments(doc)
+          }).segments)
+        const segment = sentenceAtPoint(segments, caret)
+        if (segment) setPositionAt(segment.range)
         return
       }
 
@@ -1619,9 +1699,13 @@ export function ReaderPage({
       })
     }
 
+    doc.addEventListener('mousedown', onMouseDown)
     doc.addEventListener('click', onClick)
-    return () => doc.removeEventListener('click', onClick)
-  }, [docVersion, highlights])
+    return () => {
+      doc.removeEventListener('mousedown', onMouseDown)
+      doc.removeEventListener('click', onClick)
+    }
+  }, [docVersion, highlights, speechStatus, setPositionAt])
 
   /** 待落库的偏好改动：拖滑块期间累积，防抖 300ms 后一次写回，不每动一下就发一次 IPC */
   const pendingPrefsRef = useRef<Partial<ReadingPrefs>>({})
@@ -2292,6 +2376,11 @@ export function ReaderPage({
       {speechNote && (
         <p className="reader__degrade" role="status">
           {speechNote}
+        </p>
+      )}
+      {positionNote && (
+        <p className="reader__degrade" role="status">
+          {positionNote}
         </p>
       )}
       {readAloud.error && (

@@ -197,3 +197,22 @@ export function startIndexFromPoint(
   )
   return index < 0 ? segments.length : index
 }
+
+/**
+ * 点选正文时命中哪一句。
+ *
+ * 点在短行右侧的空白里，`caretRangeFromPoint` 会把光标归到行末 —— 这时该算「这一句」，
+ * 而不是紧接着的下一句。所以先按朗读的规则找第一句句尾晚于点的，再把恰好落在句尾的
+ * 情况退回去；点在最后一句之后（页尾空白）也认最后一句，不返回空。
+ */
+export function sentenceAtPoint(
+  segments: readonly SpeechSegment[],
+  point: Range
+): SpeechSegment | null {
+  if (segments.length === 0) return null
+  let index = startIndexFromPoint(segments, point)
+  while (index > 0 && segments[index - 1]?.range.compareBoundaryPoints(END_TO_START, point) === 0) {
+    index -= 1
+  }
+  return segments[Math.min(index, segments.length - 1)] ?? null
+}
